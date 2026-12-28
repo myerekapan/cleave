@@ -95,6 +95,7 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
   const [rsvpLoading, setRsvpLoading] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const loadIdRef = useRef(0);
   const messageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
 
   useImperativeHandle(ref, () => ({
@@ -116,6 +117,10 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
   }), [activeIndex, messages]);
 
   function loadMessages(resetState = true) {
+    // Only the newest load may touch the screen. A slow answer for the previous
+    // email must not land under this one.
+    const loadId = ++loadIdRef.current;
+    const isStale = () => loadId !== loadIdRef.current;
     if (resetState) {
       setLoading(true);
       setMessages([]);
@@ -135,6 +140,7 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
     // Always fetch as thread after a send (message count may have changed)
     getThreadMessages(token, email.threadId)
       .then(async (msgs) => {
+        if (isStale()) return;
         setMessages(msgs);
         setActiveIndex(msgs.length - 1);
         onMessagesLoaded?.(msgs);
@@ -149,30 +155,34 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
           const data = 'data' in msg.icsRef
             ? msg.icsRef.data
             : await getAttachment(token, msg.icsRef.messageId, msg.icsRef.attachmentId);
+          if (isStale()) return;
           const event = parseIcsFromBase64url(data);
           if (event?.summary) {
             setParsedEvent(event);
             if (event.uid) {
               findCalendarEvent(token, event.uid, event).then(async (ref) => {
-                if (!ref) return;
+                if (!ref || isStale()) return;
                 setCalEventRef(ref);
                 // Prefer the user's actual response from Calendar over the ICS's PARTSTAT
                 // (the ICS always reports NEEDS-ACTION for the invitee).
                 const actual = userEmail ? await getMyResponseStatus(token, ref, userEmail) : null;
-                setRsvpStatus(actual ?? event.attendeeStatus);
+                if (!isStale()) setRsvpStatus(actual ?? event.attendeeStatus);
               });
             }
           }
           break;
         }
       })
-      .catch(() => { if (resetState) setMessages([]); })
-      .finally(() => setLoading(false));
+      .catch(() => { if (resetState && !isStale()) setMessages([]); })
+      .finally(() => { if (!isStale()) setLoading(false); });
   }
 
   useEffect(() => {
     loadMessages(true);
   }, [email.id, email.threadId, email.messageCount, email.from, email.fromName, email.fromEmail, email.date]);
+
+  // Closing the email also makes its load stale
+  useEffect(() => () => { loadIdRef.current++; }, []);
 
   useEffect(() => {
     if (activeIndex < 0) return;
@@ -290,21 +300,22 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
     if (!userEmail || rsvpLoading || !parsedEvent?.uid) return;
     const token = getAccessToken();
     if (!token) return;
+    const loadId = loadIdRef.current;
+    const isStale = () => loadId !== loadIdRef.current;
     setRsvpLoading(true);
     try {
       let ref = calEventRef;
       if (!ref) {
         ref = await findCalendarEvent(token, parsedEvent.uid, parsedEvent);
-        if (ref) setCalEventRef(ref);
+        if (ref && !isStale()) setCalEventRef(ref);
       }
       if (!ref) {
         ref = await createCalendarEvent(token, parsedEvent, userEmail, status);
-        setCalEventRef(ref);
-        setRsvpStatus(status);
+        if (!isStale()) { setCalEventRef(ref); setRsvpStatus(status); }
         return;
       }
       await updateCalendarRsvp(token, ref, userEmail, status);
-      setRsvpStatus(status);
+      if (!isStale()) setRsvpStatus(status);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Failed to update RSVP');
     } finally {
@@ -338,7 +349,7 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
             </p>
           )}
           {(isCancelled || isReply) && (
-            <span style={{ fontFamily: 'var(--font-mono)', fontSize: '10px', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+            <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
               {isCancelled ? 'cancelled' : 'rsvp reply'}
             </span>
           )}
@@ -346,7 +357,7 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <Calendar size={13} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
               <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)' }}>
-                {formatEventDate(event.start, event.end)}
+                {formatEventDate({ start: event.start, end: event.end, allDay: event.allDay })}
               </span>
             </div>
           )}
@@ -552,7 +563,7 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
               <span
                 style={{
                   fontFamily: 'var(--font-mono)',
-                  fontSize: '10px',
+                  fontSize: '11px',
                   color: 'var(--text-muted)',
                   background: 'var(--bg-elevated)',
                   padding: '1px 5px',
@@ -573,7 +584,7 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
           {email.reminderDate && (
             <p style={{
               fontFamily: 'var(--font-mono)',
-              fontSize: '10px',
+              fontSize: '11px',
               color: 'var(--text-muted)',
               marginTop: '2px',
             }}>
@@ -667,7 +678,7 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
                         >
                           <span style={{
                             fontFamily: 'var(--font-mono)',
-                            fontSize: '10px',
+                            fontSize: '11px',
                             color: 'var(--text-muted)',
                             whiteSpace: 'nowrap',
                             overflow: 'hidden',
@@ -688,7 +699,7 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
                       </div>
                       <span style={{
                         fontFamily: 'var(--font-mono)',
-                        fontSize: '10px',
+                        fontSize: '11px',
                         color: 'var(--text-muted)',
                         whiteSpace: 'nowrap',
                         flexShrink: 0,
@@ -710,7 +721,7 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
                           gridTemplateColumns: 'auto 1fr',
                           gap: '3px 10px',
                           fontFamily: 'var(--font-mono)',
-                          fontSize: '10px',
+                          fontSize: '11px',
                         }}>
                           <span style={{ color: 'var(--text-muted)', textAlign: 'right' }}>From</span>
                           <span style={{ color: 'var(--text-secondary)', fontWeight: '500' }}>{messages[0].from}</span>
@@ -822,7 +833,7 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
                           </span>
                           <span style={{
                             fontFamily: 'var(--font-mono)',
-                            fontSize: '10px',
+                            fontSize: '11px',
                             color: 'var(--text-muted)',
                             whiteSpace: 'nowrap',
                             flexShrink: 0,
@@ -854,7 +865,7 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
                             className="flex items-center gap-1"
                             style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}
                           >
-                            <span style={{ fontFamily: 'var(--font-mono)', fontSize: '10px', color: 'var(--text-muted)' }}>
+                            <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-muted)' }}>
                               {formatRecipientSummary(msg)}
                             </span>
                             <ChevronDown
@@ -881,7 +892,7 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
                                 gridTemplateColumns: 'auto 1fr',
                                 gap: '3px 10px',
                                 fontFamily: 'var(--font-mono)',
-                                fontSize: '10px',
+                                fontSize: '11px',
                               }}>
                                 <span style={{ color: 'var(--text-muted)', textAlign: 'right' }}>From</span>
                                 <span style={{ color: 'var(--text-secondary)', fontWeight: '500' }}>{msg.from}</span>

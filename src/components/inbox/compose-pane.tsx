@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ParsedEmail, Attachment } from '@/types/gmail';
-import { sendMessage, getThreadMessages, getAttachmentBytes, type ThreadMessage } from '@/lib/gmail';
+import { sendMessage, getThreadDraft, updateDraft, sendDraft, type GmailDraft, getThreadMessages, getAttachmentBytes, type ThreadMessage } from '@/lib/gmail';
 import { getAccessToken } from '@/lib/gmail-token';
 import { parseRecipientHeader, type Recipient } from '@/lib/recipients';
 import { draftKey, getDraft, saveDraft, deleteDraft } from '@/lib/compose-drafts';
@@ -20,7 +20,8 @@ function formatFileSize(bytes: number): string {
 import { toast } from 'sonner';
 
 export interface ComposeState {
-  mode: 'new' | 'reply' | 'forward';
+  /** 'draft' edits the Gmail draft in `email`'s thread */
+  mode: 'new' | 'reply' | 'forward' | 'draft';
   email?: ParsedEmail;
   /** Index into the thread messages array — reply to this specific message */
   replyToIndex?: number;
@@ -239,7 +240,7 @@ function RecipientInput({
     >
       <span style={{
         fontFamily: 'var(--font-mono)',
-        fontSize: '10px',
+        fontSize: '11px',
         color: 'var(--text-muted)',
         width: '32px',
         flexShrink: 0,
@@ -362,7 +363,7 @@ function RecipientInput({
                 </span>
                 <span style={{
                   fontFamily: 'var(--font-mono)',
-                  fontSize: '10px',
+                  fontSize: '11px',
                   color: 'var(--text-muted)',
                   whiteSpace: 'nowrap',
                   overflow: 'hidden',
@@ -389,6 +390,7 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
   const [bccRecipients, setBccRecipients] = useState<Recipient[]>(draft?.bcc ?? []);
   const [subject, setSubject] = useState(() => draft?.subject ?? initialSubject(mode, email));
   const [sending, setSending] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [minimized, setMinimized] = useState(false);
   const [initialized, setInitialized] = useState(draft?.initialized ?? false);
   const [quotePreviewHtml, setQuotePreviewHtml] = useState<string | null>(draft?.quotePreviewHtml ?? null);
@@ -400,6 +402,7 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
   const [isDragging, setIsDragging] = useState(false);
   const editableRef = useRef<HTMLDivElement>(null);
   const replyTargetRef = useRef<ThreadMessage | null>(draft?.replyTarget ?? null);
+  const gmailDraftRef = useRef<GmailDraft | null>(draft?.gmailDraft ?? null);
   const editorHtmlRef = useRef(draft?.html ?? '');
   const dirtyRef = useRef(!!draft);
   const mountedRef = useRef(true);
@@ -421,6 +424,7 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
       quotePreviewHtml,
       quoteSendHtml,
       replyTarget: replyTargetRef.current,
+      gmailDraft: gmailDraftRef.current,
       initialized,
     });
   }
@@ -498,6 +502,28 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
     if (!token) return;
     let cancelled = false;
 
+    if (mode === 'draft') {
+      getThreadDraft(token, email.threadId).then((found) => {
+        if (cancelled) return;
+        if (!found) throw new Error('draft not found');
+        gmailDraftRef.current = found;
+        const { message } = found;
+        setToRecipients(parseRecipientHeader(message.to));
+        setCcRecipients(parseRecipientHeader(message.cc));
+        setBccRecipients(parseRecipientHeader(found.bcc));
+        setSubject(found.subject);
+        setForwardedAttachments(message.attachments);
+        setEditorHtml(message.body.html
+          ?? (message.body.text ?? '').split(/\r?\n/).map((line) => `<div>${escapeHtml(line) || '<br>'}</div>`).join(''));
+        setInitialized(true);
+      }).catch(() => {
+        if (cancelled) return;
+        toast.error('could not load the draft');
+        onClose();
+      });
+      return () => { cancelled = true; };
+    }
+
     // Always fetch fresh to ensure cc/references headers are available
     const messagesPromise = getThreadMessages(token, email.threadId);
 
@@ -551,7 +577,6 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
         if (!cancelled) {
           toast.error('could not load the original message');
           onClose();
-          setInitialized(true);
         }
       });
     }
@@ -559,74 +584,97 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
     return () => { cancelled = true; };
   }, [mode, email, userEmail, initialized, replyAll, replyToIndex]);
 
-  async function handleSend() {
-    if (!canSend) return;
-    const token = getAccessToken();
-    if (!token) { toast.error('not authenticated'); return; }
+  /** Collect the pane's content, downloading files that still live in Gmail. */
+  async function buildMessage(token: string) {
+    let editorContent = editableRef.current?.innerHTML ?? '';
+    // For reply, append the quoted content using Gmail's standard quote format
+    if (mode === 'reply' && quoteSendHtml) editorContent += quoteSendHtml;
+
+    // Threading headers, so the message lands in the right thread for the recipient
+    const target = mode === 'reply' ? replyTargetRef.current : null;
+    const gmailDraft = gmailDraftRef.current;
+    const join = (list: Recipient[]) => list.map((r) => r.email).join(', ') || undefined;
+
+    const files = await Promise.all([
+      ...forwardedAttachments.map(async (a) => ({
+        filename: a.filename,
+        mimeType: a.mimeType || 'application/octet-stream',
+        data: await getAttachmentBytes(token, a),
+      })),
+      ...attachments.map(async (f) => ({
+        filename: f.name,
+        mimeType: f.type || 'application/octet-stream',
+        data: new Uint8Array(await f.arrayBuffer()),
+      })),
+    ]);
+    return {
+      to: join(toRecipients) ?? '',
+      cc: join(ccRecipients),
+      bcc: join(bccRecipients),
+      subject: subject.trim(),
+      body: (editableRef.current?.innerText ?? '').replace(/\u00a0/g, ' '),
+      html: editorContent ? `<html><body>${editorContent}</body></html>` : undefined,
+      inReplyTo: target?.rfc2822MessageId || gmailDraft?.inReplyTo || undefined,
+      references: target
+        ? [target.references, target.rfc2822MessageId].filter(Boolean).join(' ') || undefined
+        : gmailDraft?.message.references || undefined,
+      attachments: files,
+      threadId: mode === 'forward' ? undefined : email?.threadId,
+    };
+  }
+
+  function isTooBig() {
     const totalBytes = [...attachments, ...forwardedAttachments].reduce((acc, f) => acc + f.size, 0);
     if (totalBytes > MAX_ATTACHMENTS_BYTES) {
-      toast.error('attachments exceed 25MB limit, remove some to send');
-      return;
+      toast.error('attachments exceed 25MB limit, remove some first');
+      return true;
     }
+    return false;
+  }
+
+  async function handleSaveDraft() {
+    const gmailDraft = gmailDraftRef.current;
+    if (!gmailDraft || sending || saving || isTooBig()) return;
+    const token = getAccessToken();
+    if (!token) { toast.error('not authenticated'); return; }
+    setSaving(true);
+    try {
+      await updateDraft(token, gmailDraft.id, await buildMessage(token));
+      finish('draft saved');
+    } catch (err) {
+      toast.error(`save failed: ${err instanceof Error ? err.message : 'unknown'}`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  /** Close up after the message was sent or saved. */
+  function finish(message: string) {
+    dropDraft();
+    toast.dismiss('draft-kept');
+    toast.success(message);
+    if (mode === 'draft') window.dispatchEvent(new CustomEvent('cleave:refresh', { detail: { sectionId: 'go-drafts' } }));
+    // The pane may have been closed meanwhile; don't close a newer one
+    if (mountedRef.current) {
+      onSent?.();
+      onClose();
+    }
+  }
+
+  async function handleSend() {
+    if (!canSend || isTooBig()) return;
+    const token = getAccessToken();
+    if (!token) { toast.error('not authenticated'); return; }
     setSending(true);
     try {
-      let editorContent = editableRef.current?.innerHTML ?? '';
-      // For reply, append the quoted content using Gmail's standard quote format
-      if (mode === 'reply' && quoteSendHtml) {
-        editorContent += quoteSendHtml;
-      }
-      const sendHtml = editorContent
-        ? `<html><body>${editorContent}</body></html>`
-        : undefined;
-      const sendBody = (editableRef.current?.innerText ?? '').replace(/\u00a0/g, ' ');
-
-      const toStr = toRecipients.map((r) => r.email).join(', ');
-      const ccStr = ccRecipients.length ? ccRecipients.map((r) => r.email).join(', ') : undefined;
-      const bccStr = bccRecipients.length ? bccRecipients.map((r) => r.email).join(', ') : undefined;
-
-      // Build threading headers for proper reply threading in recipient's client
-      const target = replyTargetRef.current;
-      const inReplyTo = mode === 'reply' && target?.rfc2822MessageId ? target.rfc2822MessageId : undefined;
-      const references = mode === 'reply' && target
-        ? [target.references, target.rfc2822MessageId].filter(Boolean).join(' ') || undefined
-        : undefined;
-
-      const attachmentPayload = await Promise.all([
-        ...forwardedAttachments.map(async (a) => ({
-          filename: a.filename,
-          mimeType: a.mimeType || 'application/octet-stream',
-          data: await getAttachmentBytes(token, a),
-        })),
-        ...attachments.map(async (f) => ({
-          filename: f.name,
-          mimeType: f.type || 'application/octet-stream',
-          data: new Uint8Array(await f.arrayBuffer()),
-        })),
-      ]);
-
-      await sendMessage(token, {
-        to: toStr,
-        cc: ccStr,
-        bcc: bccStr,
-        subject: subject.trim() || '(no subject)',
-        body: sendBody,
-        html: sendHtml,
-        inReplyTo,
-        references,
-        ...(attachmentPayload.length > 0 ? { attachments: attachmentPayload } : {}),
-        ...(mode !== 'forward' && email?.threadId ? { threadId: email.threadId } : {}),
-      });
+      const message = await buildMessage(token);
+      message.subject ||= '(no subject)';
+      if (gmailDraftRef.current) await sendDraft(token, gmailDraftRef.current.id, message);
+      else await sendMessage(token, message);
       if (userEmail) {
         recordSentRecipients(userEmail, [...toRecipients, ...ccRecipients, ...bccRecipients]);
       }
-      dropDraft();
-      toast.dismiss('draft-kept');
-      toast.success('sent');
-      // The pane may have been closed while sending; don't close a newer one
-      if (mountedRef.current) {
-        onSent?.();
-        onClose();
-      }
+      finish('sent');
     } catch (err) {
       toast.error(`send failed: ${err instanceof Error ? err.message : 'unknown'}`);
     } finally {
@@ -639,9 +687,9 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
     if (e.key === 'Escape') { e.stopPropagation(); onClose(); }
   }
 
-  const title = mode === 'new' ? 'new message' : mode === 'reply' ? 'reply' : 'forward';
-  // Replies and forwards must finish loading, or the quote and files would be missing
-  const canSend = toRecipients.length > 0 && !sending && (initialized || mode === 'new');
+  const title = { new: 'new message', reply: 'reply', forward: 'forward', draft: 'edit draft' }[mode];
+  // Everything but a new message must finish loading, or the quote and files would be missing
+  const canSend = toRecipients.length > 0 && !sending && !saving && (initialized || mode === 'new');
 
   const fieldStyle: React.CSSProperties = {
     fontFamily: 'var(--font-mono)',
@@ -654,7 +702,7 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
 
   const containerClass = inline
     ? 'flex flex-col relative mx-4 my-4'
-    : 'fixed bottom-0 right-8 z-40 flex flex-col';
+    : 'fixed bottom-0 right-0 md:right-8 z-40 flex flex-col';
 
   function hasFiles(e: React.DragEvent) {
     return Array.from(e.dataTransfer?.types ?? []).includes('Files');
@@ -697,7 +745,8 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
         boxShadow: '0 1px 2px rgba(22, 21, 15, 0.04), 0 4px 16px rgba(22, 21, 15, 0.05)',
       }
     : {
-        width: '560px',
+        width: 'min(560px, 100vw)',
+        maxHeight: '100dvh',
         background: 'var(--bg-surface)',
         border: '1px solid var(--border-subtle)',
         borderBottom: 'none',
@@ -764,7 +813,7 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
               <Minimize2 size={11} />
             </button>
           )}
-          <button onClick={() => { dropDraft(); onClose(); }} style={{ color: 'var(--text-muted)' }} title="discard">
+          <button onClick={() => { dropDraft(); onClose(); }} style={{ color: 'var(--text-muted)' }} title={mode === 'draft' ? 'close without saving' : 'discard'}>
             <X size={12} />
           </button>
         </div>
@@ -807,7 +856,7 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
           <div className="flex items-center gap-2 px-4 py-2" style={{ borderBottom: '1px solid var(--border-subtle)' }}>
             <span style={{
               fontFamily: 'var(--font-mono)',
-              fontSize: '10px',
+              fontSize: '11px',
               color: 'var(--text-muted)',
               width: '52px',
               flexShrink: 0,
@@ -963,7 +1012,17 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
                 <Send size={10} />
                 {sending ? 'sending…' : 'send'}
               </button>
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '10px', color: 'var(--text-muted)' }}>
+              {mode === 'draft' && (
+                <button
+                  onClick={handleSaveDraft}
+                  disabled={!initialized || sending || saving}
+                  className="px-2.5 py-1.5"
+                  style={{ fontSize: '11px', color: 'var(--text-secondary)', border: '1px solid var(--border-subtle)', borderRadius: '6px' }}
+                >
+                  {saving ? 'saving…' : 'save draft'}
+                </button>
+              )}
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-muted)' }}>
                 ⌘↵
               </span>
               <button
@@ -995,7 +1054,7 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
               </button>
             </div>
             {userEmail && (
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '10px', color: 'var(--text-muted)' }}>
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-muted)' }}>
                 from {userEmail}
               </span>
             )}

@@ -212,6 +212,10 @@ export function clearTokens(): void {
   }
   localStorage.removeItem(REGISTRY_KEY);
   localStorage.removeItem(ACTIVE_EMAIL_KEY);
+  // Cached rows hold subjects and previews, so they must not outlive the session
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith('cleave:emails:') || key.startsWith('cleave-contacts:')) localStorage.removeItem(key);
+  }
 }
 
 /**

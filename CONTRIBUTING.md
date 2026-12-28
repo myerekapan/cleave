@@ -35,7 +35,7 @@ Architecture notes — including the section model, the `cleave:*` custom-event 
 
 - **Path alias**: `@/*` → `./src/*`
 - **Styling**: Tailwind CSS v4 + CSS custom properties from `globals.css`. Use `var(--*)` tokens, not hardcoded colors or fonts.
-- **Fonts**: `var(--font-mono)` (Azeret Mono) for chrome, `var(--font-sans)` (DM Sans) for body
+- **Fonts**: `var(--font-serif)` (Fraunces) for headings and rows, `var(--font-sans)` / `var(--font-mono)` (IBM Plex Sans) for the rest
 - **Toasts**: `sonner`
 - **Icons**: `lucide-react`
 - **Light theme only** — no dark mode currently. Don't add one without discussion.

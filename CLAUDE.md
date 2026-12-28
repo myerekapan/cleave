@@ -34,12 +34,12 @@ The app is almost entirely client-side. There are only two server-side routes:
 Sections are derived from Gmail labels prefixed with `Cleave/`. The first section is always "Inbox" (primary, no label filter). The `useSections` hook (`src/hooks/use-sections.ts`) fetches labels and builds the section list. Creating a section creates a Gmail label + filter, then bulk-moves matching threads.
 
 ### Inter-component communication
-The `SplitInbox` component uses `window.dispatchEvent(new CustomEvent('cleave:*'))` to communicate actions (archive, star, reply, etc.) to child `InboxSection` components. Events include `cleave:archive`, `cleave:star`, `cleave:reply`, `cleave:forward`, `cleave:mark-unread`, `cleave:important`, `cleave:mute`, `cleave:snooze`, `cleave:archive-all`, `cleave:refresh`, `cleave:open`.
+The `SplitInbox` component uses `window.dispatchEvent(new CustomEvent('cleave:*'))` to communicate actions (archive, star, reply, etc.) to child `InboxSection` components. Events include `cleave:archive`, `cleave:star`, `cleave:reply`, `cleave:forward`, `cleave:mark-unread`, `cleave:important`, `cleave:mute`, `cleave:snooze`, `cleave:archive-all`, `cleave:refresh`, `cleave:load-more`, `cleave:open`.
 
 ### Key conventions
 - `@/*` path alias maps to `./src/*`
 - Styling: Tailwind CSS v4 + CSS custom properties defined in `globals.css` (light theme only). Use `var(--*)` tokens for colors/fonts, not hardcoded values
-- Fonts: `var(--font-mono)` (Azeret Mono) for UI chrome, `var(--font-sans)` (DM Sans) for body text
+- Fonts: `var(--font-serif)` (Fraunces) for headings and rows, `var(--font-sans)` and `var(--font-mono)` (both IBM Plex Sans) for the rest; loaded with `next/font` in `layout.tsx`
 - Toast notifications via `sonner`
 - Icons via `lucide-react`
 - No database tables — all data lives in Gmail and Supabase Auth

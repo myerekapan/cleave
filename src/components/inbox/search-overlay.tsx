@@ -198,13 +198,13 @@ export function SearchOverlay({ onClose, onPreview }: SearchOverlayProps) {
             }}
           />
           {loading && (
-            <span style={{ fontFamily: 'var(--font-mono)', fontSize: '10px', color: 'var(--text-muted)' }}>
+            <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-muted)' }}>
               searching...
             </span>
           )}
           <kbd style={{
             fontFamily: 'var(--font-mono)',
-            fontSize: '10px',
+            fontSize: '11px',
             color: 'var(--text-muted)',
             background: 'var(--bg-elevated)',
             border: '1px solid var(--border-default)',
@@ -231,7 +231,7 @@ export function SearchOverlay({ onClose, onPreview }: SearchOverlayProps) {
               className="inline-flex items-center"
               style={{
                 fontFamily: 'var(--font-mono)',
-                fontSize: '10px',
+                fontSize: '11px',
                 color: 'var(--text-secondary)',
                 background: 'var(--bg-elevated)',
                 border: '1px solid var(--border-subtle)',
@@ -251,12 +251,12 @@ export function SearchOverlay({ onClose, onPreview }: SearchOverlayProps) {
             <div
               className="px-4 py-2 flex items-center justify-between"
             >
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '10px', color: 'var(--text-muted)', letterSpacing: '0.05em' }}>
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-muted)', letterSpacing: '0.05em' }}>
                 RECENT SEARCHES
               </span>
               <button
                 onClick={handleClearRecent}
-                style={{ fontFamily: 'var(--font-mono)', fontSize: '10px', color: 'var(--text-muted)', cursor: 'pointer' }}
+                style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-muted)', cursor: 'pointer' }}
               >
                 clear
               </button>
@@ -327,7 +327,7 @@ export function SearchOverlay({ onClose, onPreview }: SearchOverlayProps) {
                         </span>
                         {email.isStarred && <Star size={10} fill="currentColor" stroke="currentColor" style={{ flexShrink: 0, color: 'var(--accent-bright)' }} />}
                       </div>
-                      <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', fontSize: '10px', fontWeight: '300', flexShrink: 0 }}>
+                      <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', fontSize: '11px', fontWeight: '300', flexShrink: 0 }}>
                         {formatEmailDate(email.date)}
                       </span>
                     </div>
@@ -346,7 +346,7 @@ export function SearchOverlay({ onClose, onPreview }: SearchOverlayProps) {
                         {email.subject}
                       </p>
                       {(email.messageCount ?? 1) > 1 && (
-                        <span style={{ fontFamily: 'var(--font-mono)', fontSize: '10px', color: 'var(--text-muted)', flexShrink: 0 }}>
+                        <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-muted)', flexShrink: 0 }}>
                           ({email.messageCount})
                         </span>
                       )}
@@ -382,7 +382,7 @@ export function SearchOverlay({ onClose, onPreview }: SearchOverlayProps) {
           className="px-4 py-2 flex items-center gap-4"
           style={{ borderTop: '1px solid var(--border-subtle)' }}
         >
-          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '9px', color: 'var(--text-muted)' }}>
+          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-muted)' }}>
             ↵ open · ↑↓ navigate · Esc close
           </span>
         </div>

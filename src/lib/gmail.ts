@@ -568,7 +568,15 @@ export async function fetchSectionEmails(
           ? '-label:Cleave-Snoozed'
           : 'in:inbox';
 
-  const { threads, nextPageToken } = await listThreads(token, { labelIds, query, maxResults });
+  const threads: { id: string; historyId?: string }[] = [];
+  let nextPageToken: string | undefined;
+  do {
+    const page = await listThreads(token, {
+      labelIds, query, maxResults: Math.min(100, maxResults - threads.length), pageToken: nextPageToken,
+    });
+    threads.push(...page.threads);
+    nextPageToken = page.nextPageToken;
+  } while (nextPageToken && threads.length < maxResults);
   if (!threads.length) return { emails: [], hasMore: false };
 
   // Build map of existing emails by threadId to reuse cached data
@@ -822,110 +830,143 @@ function encodeSubject(value: string): string {
   return words.map((w) => `=?UTF-8?B?${bytesToBase64Wrapped(new TextEncoder().encode(w))}?=`).join('\r\n ');
 }
 
-// Send an email via Gmail API (RFC 2822, base64url encoded)
-export async function sendMessage(
-  token: string,
-  opts: {
-    to: string; cc?: string; bcc?: string; subject: string;
-    body: string; html?: string; threadId?: string;
-    inReplyTo?: string; references?: string;
-    attachments?: Array<{ filename: string; mimeType: string; data: Uint8Array }>;
-  }
-): Promise<void> {
-  let message: string;
-  const body = opts.body.replace(/\r?\n/g, '\r\n');
+interface OutgoingMessage {
+  to: string; cc?: string; bcc?: string; subject: string;
+  body: string; html?: string; threadId?: string;
+  inReplyTo?: string; references?: string;
+  attachments?: Array<{ filename: string; mimeType: string; data: Uint8Array }>;
+}
 
+interface MimePart { headers: string[]; body: string }
+
+const renderPart = (part: MimePart) => [...part.headers, '', part.body].join('\r\n');
+
+function multipart(subtype: string, parts: MimePart[]): MimePart {
+  const boundary = `----=_Part_${crypto.randomUUID()}`;
+  return {
+    headers: [`Content-Type: multipart/${subtype}; boundary="${boundary}"`],
+    body: [...parts.map((p) => `--${boundary}\r\n${renderPart(p)}`), `--${boundary}--`].join('\r\n'),
+  };
+}
+
+// Many mail apps don't show data: images, so send them as inline parts that the
+// HTML refers to by Content-ID.
+function buildHtmlPart(html: string): MimePart {
+  const images = new Map<string, MimePart & { cid: string }>();
+  const withCids = html.replace(
+    /(\ssrc=)(["'])data:(image\/[\w.+-]+);base64,([A-Za-z0-9+/=\s]+)\2/gi,
+    (_, attr: string, quote: string, mimeType: string, data: string) => {
+      let image = images.get(data);
+      if (!image) {
+        const cid = `${crypto.randomUUID()}@cleave`;
+        const filename = `image${images.size + 1}.${mimeType.slice(6).replace(/\W.*/, '')}`;
+        image = {
+          cid,
+          headers: [
+            `Content-Type: ${mimeType}; name="${filename}"`,
+            `Content-Disposition: inline; filename="${filename}"`,
+            `Content-ID: <${cid}>`,
+            'Content-Transfer-Encoding: base64',
+          ],
+          body: data.replace(/\s/g, '').replace(/(.{76})/g, '$1\r\n'),
+        };
+        images.set(data, image);
+      }
+      return `${attr}${quote}cid:${image.cid}${quote}`;
+    }
+  );
+  const part = { headers: ['Content-Type: text/html; charset=UTF-8'], body: withCids };
+  return images.size > 0 ? multipart('related', [part, ...images.values()]) : part;
+}
+
+// Build an RFC 2822 message, base64url encoded
+function buildRawMessage(opts: OutgoingMessage): string {
   const headers = [`To: ${opts.to}`];
   if (opts.cc) headers.push(`Cc: ${opts.cc}`);
   if (opts.bcc) headers.push(`Bcc: ${opts.bcc}`);
   headers.push(`Subject: ${encodeSubject(opts.subject)}`);
   if (opts.inReplyTo) headers.push(`In-Reply-To: ${opts.inReplyTo}`);
   if (opts.references) headers.push(`References: ${opts.references}`);
+  headers.push('MIME-Version: 1.0');
 
-  const hasAttachments = !!(opts.attachments && opts.attachments.length > 0);
-  const rand = () => Math.random().toString(36).slice(2);
-
-  if (hasAttachments) {
-    const mixedBoundary = `----=_MixedPart_${Date.now()}_${rand()}`;
-    const altBoundary = `----=_AltPart_${Date.now()}_${rand()}`;
-
-    const lines: string[] = [
-      ...headers,
-      'MIME-Version: 1.0',
-      `Content-Type: multipart/mixed; boundary="${mixedBoundary}"`,
-      '',
-      `--${mixedBoundary}`,
-    ];
-
-    if (opts.html) {
-      lines.push(
-        `Content-Type: multipart/alternative; boundary="${altBoundary}"`,
-        '',
-        `--${altBoundary}`,
-        'Content-Type: text/plain; charset=UTF-8',
-        '',
-        body,
-        '',
-        `--${altBoundary}`,
-        'Content-Type: text/html; charset=UTF-8',
-        '',
-        opts.html,
-        '',
-        `--${altBoundary}--`,
-      );
-    } else {
-      lines.push('Content-Type: text/plain; charset=UTF-8', '', body);
-    }
-
-    for (const att of opts.attachments!) {
+  let content: MimePart = {
+    headers: ['Content-Type: text/plain; charset=UTF-8'],
+    body: opts.body.replace(/\r?\n/g, '\r\n'),
+  };
+  if (opts.html) content = multipart('alternative', [content, buildHtmlPart(opts.html)]);
+  if (opts.attachments?.length) {
+    content = multipart('mixed', [content, ...opts.attachments.map((att) => {
       const encodedName = encodeHeaderWordIfNeeded(att.filename);
-      lines.push(
-        '',
-        `--${mixedBoundary}`,
-        `Content-Type: ${att.mimeType || 'application/octet-stream'}; name="${encodedName}"`,
-        `Content-Disposition: attachment; filename="${encodedName}"`,
-        'Content-Transfer-Encoding: base64',
-        '',
-        bytesToBase64Wrapped(att.data),
-      );
-    }
-
-    lines.push('', `--${mixedBoundary}--`);
-    message = lines.join('\r\n');
-  } else if (opts.html) {
-    // Multipart message with both plain text and HTML
-    const boundary = `----=_Part_${Date.now()}_${rand()}`;
-    message = [
-      ...headers,
-      'MIME-Version: 1.0',
-      `Content-Type: multipart/alternative; boundary="${boundary}"`,
-      '',
-      `--${boundary}`,
-      'Content-Type: text/plain; charset=UTF-8',
-      '',
-      body,
-      '',
-      `--${boundary}`,
-      'Content-Type: text/html; charset=UTF-8',
-      '',
-      opts.html,
-      '',
-      `--${boundary}--`,
-    ].join('\r\n');
-  } else {
-    message = [
-      ...headers,
-      'Content-Type: text/plain; charset=UTF-8',
-      '',
-      body,
-    ].join('\r\n');
+      return {
+        headers: [
+          `Content-Type: ${att.mimeType || 'application/octet-stream'}; name="${encodedName}"`,
+          `Content-Disposition: attachment; filename="${encodedName}"`,
+          'Content-Transfer-Encoding: base64',
+        ],
+        body: bytesToBase64Wrapped(att.data),
+      };
+    })]);
   }
+  return toBase64url([...headers, renderPart(content)].join('\r\n'));
+}
 
-  const raw = toBase64url(message);
-
+export async function sendMessage(token: string, opts: OutgoingMessage): Promise<void> {
   await gmailFetch(token, '/messages/send', {
     method: 'POST',
-    body: JSON.stringify({ raw, ...(opts.threadId ? { threadId: opts.threadId } : {}) }),
+    body: JSON.stringify({ raw: buildRawMessage(opts), ...(opts.threadId ? { threadId: opts.threadId } : {}) }),
+  });
+}
+
+// --- Gmail drafts ---
+
+export interface GmailDraft {
+  id: string;
+  threadId: string;
+  subject: string;
+  bcc: string;
+  inReplyTo: string;
+  message: ThreadMessage;
+}
+
+/** Find the draft in a thread (the newest one if there are several). */
+export async function getThreadDraft(token: string, threadId: string): Promise<GmailDraft | null> {
+  let pageToken: string | undefined;
+  do {
+    const params = new URLSearchParams({ maxResults: '500', ...(pageToken ? { pageToken } : {}) });
+    const page = await (await gmailFetch(token, `/drafts?${params}`)).json();
+    const match = ((page.drafts ?? []) as { id: string; message: { threadId: string } }[])
+      .find((d) => d.message.threadId === threadId);
+    if (match) {
+      const res = await gmailFetch(token, `/drafts/${match.id}?format=full`);
+      const msg: GmailMessage = (await res.json()).message;
+      const get = (name: string) =>
+        decodeRfc2047((msg.payload?.headers ?? []).find((h) => h.name.toLowerCase() === name)?.value ?? '');
+      return {
+        id: match.id,
+        threadId,
+        subject: get('subject'),
+        bcc: get('bcc'),
+        inReplyTo: get('in-reply-to'),
+        message: await parseThreadMessage(token, msg),
+      };
+    }
+    pageToken = page.nextPageToken;
+  } while (pageToken);
+  return null;
+}
+
+export async function updateDraft(token: string, draftId: string, opts: OutgoingMessage): Promise<void> {
+  await gmailFetch(token, `/drafts/${draftId}`, {
+    method: 'PUT',
+    body: JSON.stringify({ message: { raw: buildRawMessage(opts), threadId: opts.threadId } }),
+  });
+}
+
+/** Send a draft with its latest content. Gmail removes it from Drafts. */
+export async function sendDraft(token: string, draftId: string, opts: OutgoingMessage): Promise<void> {
+  await gmailFetch(token, '/drafts/send', {
+    method: 'POST',
+    body: JSON.stringify({ id: draftId, message: { raw: buildRawMessage(opts), threadId: opts.threadId } }),
   });
 }
 
@@ -1114,35 +1155,37 @@ export async function getThreadMessages(
   const thread: GmailThread = await res.json();
   const all = thread.messages ?? [];
   const real = all.filter((m) => !isReminderOrSnoozeMarker(m));
-  return Promise.all((real.length > 0 ? real : all).map(async (msg) => {
-    const headers = msg.payload?.headers ?? [];
-    const get = (name: string) =>
-      fixMojibake(decodeRfc2047(headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? ''));
-    const from = get('From');
-    const nameMatch = from.match(/^"?([^"<]+)"?\s*<(.+?)>$/);
+  return Promise.all((real.length > 0 ? real : all).map((msg) => parseThreadMessage(token, msg)));
+}
 
-    const body = extractBodyFromPayload(msg.payload);
-    const attachments = extractAttachments(msg.id, msg.payload, body.html);
-    const inlineImages = extractInlineImages(msg.id, msg.payload)
-      .filter((img) => body.html?.includes(`cid:${img.contentId}`));
-    if (body.html && inlineImages.length > 0) {
-      body.html = await resolveInlineImages(token, body.html, inlineImages);
-    }
+async function parseThreadMessage(token: string, msg: GmailMessage): Promise<ThreadMessage> {
+  const headers = msg.payload?.headers ?? [];
+  const get = (name: string) =>
+    fixMojibake(decodeRfc2047(headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? ''));
+  const from = get('From');
+  const nameMatch = from.match(/^"?([^"<]+)"?\s*<(.+?)>$/);
 
-    return {
-      id: msg.id,
-      from,
-      fromName: nameMatch ? nameMatch[1].trim() : from.split('@')[0],
-      fromEmail: nameMatch ? nameMatch[2] : from,
-      to: get('To'),
-      cc: get('Cc'),
-      date: get('Date'),
-      rfc2822MessageId: get('Message-ID') || get('Message-Id'),
-      references: get('References'),
-      body,
-      attachments,
-      labelIds: msg.labelIds ?? [],
-      icsRef: extractIcsRef(msg.id, msg.payload),
-    };
-  }));
+  const body = extractBodyFromPayload(msg.payload);
+  const attachments = extractAttachments(msg.id, msg.payload, body.html);
+  const inlineImages = extractInlineImages(msg.id, msg.payload)
+    .filter((img) => body.html?.includes(`cid:${img.contentId}`));
+  if (body.html && inlineImages.length > 0) {
+    body.html = await resolveInlineImages(token, body.html, inlineImages);
+  }
+
+  return {
+    id: msg.id,
+    from,
+    fromName: nameMatch ? nameMatch[1].trim() : from.split('@')[0],
+    fromEmail: nameMatch ? nameMatch[2] : from,
+    to: get('To'),
+    cc: get('Cc'),
+    date: get('Date'),
+    rfc2822MessageId: get('Message-ID') || get('Message-Id'),
+    references: get('References'),
+    body,
+    attachments,
+    labelIds: msg.labelIds ?? [],
+    icsRef: extractIcsRef(msg.id, msg.payload),
+  };
 }

@@ -18,6 +18,7 @@ export function CommandPalette({ commands, onClose }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const selectedRef = useRef<HTMLButtonElement>(null);
 
   const filtered = query.trim()
     ? commands.filter((c) => c.label.toLowerCase().includes(query.toLowerCase()))
@@ -26,6 +27,8 @@ export function CommandPalette({ commands, onClose }: CommandPaletteProps) {
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
+
+  useEffect(() => { selectedRef.current?.scrollIntoView({ block: 'nearest' }); }, [selectedIndex]);
 
   useEffect(() => {
     setSelectedIndex(0);
@@ -106,7 +109,9 @@ export function CommandPalette({ commands, onClose }: CommandPaletteProps) {
                   background: i === selectedIndex ? 'var(--selected-bg)' : 'transparent',
                   borderLeft: i === selectedIndex ? '2px solid var(--selected-border)' : '2px solid transparent',
                 }}
-                onMouseEnter={() => setSelectedIndex(i)}
+                ref={i === selectedIndex ? selectedRef : null}
+                // Move, not enter: scrolling a row under a still mouse must not select it
+                onMouseMove={() => setSelectedIndex(i)}
                 onClick={() => execute(cmd)}
               >
                 <span style={{ fontSize: '13px', color: 'var(--text-primary)' }}>
@@ -115,7 +120,7 @@ export function CommandPalette({ commands, onClose }: CommandPaletteProps) {
                 {cmd.shortcut && (
                   <kbd style={{
                     fontFamily: 'var(--font-mono)',
-                    fontSize: '10px',
+                    fontSize: '11px',
                     color: 'var(--text-muted)',
                     background: 'var(--bg-elevated)',
                     border: '1px solid var(--border-default)',
@@ -136,7 +141,7 @@ export function CommandPalette({ commands, onClose }: CommandPaletteProps) {
           className="px-4 py-2"
           style={{ borderTop: '1px solid var(--border-subtle)' }}
         >
-          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '9px', color: 'var(--text-muted)' }}>
+          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-muted)' }}>
             ↑↓ navigate · ↵ execute · Esc close
           </span>
         </div>

@@ -6,12 +6,14 @@ import { GmailApiError, ParsedEmail } from '@/types/gmail';
 import { fetchSectionEmails, getSnoozeLabelId, getThread, listFilters, modifyMessage, modifyThread, snoozeThread, unsnoozeThread } from '@/lib/gmail';
 import { ComposeState } from './compose-pane';
 import { getAccessToken, getActiveEmail } from '@/lib/gmail-token';
+import { offerUndo } from '@/lib/undo';
 import { EmailRow } from './email-row';
 import { SectionSkeleton } from '@/components/ui/loading-skeleton';
 import { toast } from 'sonner';
 import { bucketLabel, dayBucket, type DayBucket } from '@/lib/date-utils';
 
 const REFRESH_INTERVAL_MS = 60_000;
+const PAGE_SIZE = 100;
 
 /** `email` is set when an email is open; otherwise the action applies to the selected row. */
 type TargetDetail = { sectionId: string; email?: ParsedEmail };
@@ -32,7 +34,6 @@ interface InboxSectionProps {
   onEmailSelect?: (index: number) => void;
   onPreviewEmail?: (email: ParsedEmail) => void;
   onCompose?: (state: ComposeState) => void;
-  onUndoReady?: (fn: (() => void) | null) => void;
   onSelectedEmailChange?: (email: ParsedEmail | null) => void;
   onRequestSnooze?: () => void;
 }
@@ -52,7 +53,6 @@ export function InboxSection({
   onEmailSelect,
   onPreviewEmail,
   onCompose,
-  onUndoReady,
   onSelectedEmailChange,
   onRequestSnooze,
   userEmail,
@@ -64,10 +64,15 @@ export function InboxSection({
   const [emails, setEmails] = useState<ParsedEmail[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [archivingId, setArchivingId] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  /** How many threads to show; grows with "load more" and is kept on refresh. */
+  const limitRef = useRef(PAGE_SIZE);
+  const loadIdRef = useRef(0);
+  /** Threads with an archive request on its way. */
+  const archivingRef = useRef(new Set<string>());
   const selectedRef = useRef<HTMLDivElement>(null);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -82,7 +87,25 @@ export function InboxSection({
     const selected = emailsRef.current[activeEmailIndexRef.current];
     if (!selected) return;
     const index = next.findIndex((e) => e.threadId === selected.threadId);
-    if (index !== -1 && index !== activeEmailIndexRef.current) onEmailSelect?.(index);
+    if (index !== -1 && index !== activeEmailIndexRef.current) {
+      activeEmailIndexRef.current = index;
+      onEmailSelect?.(index);
+    }
+  }
+
+  // All list changes go through here. The ref is updated at once, so several
+  // actions in a row each build on the last one instead of on an old render.
+  function updateList(change: (prev: ParsedEmail[]) => ParsedEmail[]) {
+    const next = change(emailsRef.current);
+    keepSelection(next);
+    emailsRef.current = next;
+    setEmails(next);
+  }
+
+  function insertInList(email: ParsedEmail, index: number) {
+    updateList((prev) => prev.some((e) => e.threadId === email.threadId)
+      ? prev
+      : [...prev.slice(0, index), email, ...prev.slice(index)]);
   }
 
   function targetEmail(detail: TargetDetail): ParsedEmail | undefined {
@@ -91,25 +114,27 @@ export function InboxSection({
   }
 
   function removeFromList(email: ParsedEmail) {
-    const next = emails.filter((e) => e.threadId !== email.threadId);
-    keepSelection(next);
-    setEmails(next);
-    onEmailCountChange?.(next.length);
+    updateList((prev) => prev.filter((e) => e.threadId !== email.threadId));
   }
 
   // Scope the cache by active account so swapping accounts doesn't show
   // the previous account's threads. The component is also remounted on
   // account change (key includes activeEmail in split-inbox) so this is
   // computed fresh per instance.
-  const cacheKey = `cleave:emails:${getActiveEmail() ?? 'legacy'}:${section.gmailLabel ?? 'primary'}`;
+  const [account] = useState(() => getActiveEmail());
+  const cacheKey = `cleave:emails:${account ?? 'legacy'}:${section.gmailLabel ?? 'primary'}`;
 
-  async function loadEmails(silent = false) {
+  /** Returns false if loading failed. */
+  async function loadEmails(silent = false): Promise<boolean> {
+    // If loads overlap, only the newest one may update the list
+    const loadId = ++loadIdRef.current;
+    const isStale = () => loadId !== loadIdRef.current;
     if (!silent) setLoading(true);
     setError(null);
 
     try {
       const token = getAccessToken();
-      if (!token) { setError('not authenticated'); if (!silent) setLoading(false); return; }
+      if (!token) { setError('not authenticated'); return false; }
       // Pass existing emails (from memory or localStorage cache) so fetchSectionEmails
       // can skip re-fetching threads that are already known
       let existing = emailsRef.current.length > 0 ? emailsRef.current : undefined;
@@ -124,23 +149,47 @@ export function InboxSection({
       const excludeIds = isDone
         ? [...sectionLabelIds, ...(getSnoozeLabelId() ? [getSnoozeLabelId()!] : [])]
         : undefined;
-      const { emails: results, hasMore: more } = await fetchSectionEmails(token, section.gmailLabel, 100, existing, excludeIds);
-      keepSelection(results);
-      setEmails(results);
+      const { emails: results, hasMore: more } = await fetchSectionEmails(token, section.gmailLabel, limitRef.current, existing, excludeIds);
+      if (isStale()) return true;
+      updateList(() => isSpecialView ? results : results.filter((e) => !archivingRef.current.has(e.threadId)));
       setHasMore(more);
-      onEmailCountChange?.(results.length);
       onHasMoreChange?.(more);
       setLastUpdated(new Date());
       // Persist to localStorage for next page load
-      try { localStorage.setItem(cacheKey, JSON.stringify(results)); } catch { /* storage full */ }
-    } catch (err) {
-      const isRateLimit = err instanceof GmailApiError && (err.status === 429 || err.status === 403);
-      if (!silent) {
-        setError(isRateLimit ? 'rate limited — try again in a moment' : 'failed to load');
+      // (but not after signing out or switching account while this was loading)
+      if (getAccessToken() && getActiveEmail() === account) {
+        try { localStorage.setItem(cacheKey, JSON.stringify(results.slice(0, PAGE_SIZE))); } catch { /* storage full */ }
       }
+      return true;
+    } catch (err) {
+      if (isStale()) return false;
+      const isRateLimit = err instanceof GmailApiError && (err.status === 429 || err.status === 403);
+      if (!silent || emailsRef.current.length === 0) {
+        setError(isRateLimit ? 'rate limited, try again in a moment' : 'failed to load');
+      }
+      return false;
     } finally {
-      if (!silent) setLoading(false);
+      if (!isStale()) {
+        setLoading(false);
+        setLoadingMore(false);
+      }
     }
+  }
+
+  async function loadMore() {
+    if (!hasMore || loadingMore || loading) return;
+    setLoadingMore(true);
+    limitRef.current += PAGE_SIZE;
+    if (!(await loadEmails(true))) {
+      limitRef.current -= PAGE_SIZE;
+      toast.error('could not load more');
+    }
+  }
+
+  function openEmail(email: ParsedEmail) {
+    if (section.gmailLabel === 'DRAFT') { onCompose?.({ mode: 'draft', email }); return; }
+    if (email.isUnread) toggleReadUnread(email);
+    onPreviewEmail?.({ ...email, isUnread: false });
   }
 
   useEffect(() => {
@@ -153,6 +202,7 @@ export function InboxSection({
     intervalRef.current = setInterval(() => loadEmails(true), REFRESH_INTERVAL_MS);
     return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
   }, [section.gmailLabel, section.id]); // eslint-disable-line
+  useEffect(() => { onEmailCountChange?.(emails.length); }, [emails.length]); // eslint-disable-line
   useEffect(() => { onUnreadCountChange?.(emails.filter((e) => e.isUnread).length); }, [emails]); // eslint-disable-line
   useEffect(() => { onSelectedEmailChange?.(emails[activeEmailIndex] ?? null); }, [emails, activeEmailIndex, !!onSelectedEmailChange]); // eslint-disable-line
   useEffect(() => { selectedRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, [activeEmailIndex]);
@@ -180,202 +230,131 @@ export function InboxSection({
     return null;
   }
 
-  // Archive / unarchive a single email.
-  // In special views, checks Gmail filters to restore to the correct section on unarchive.
+  // Archive / unarchive a single email (with undo toast).
   async function archiveEmail(email: ParsedEmail) {
     const token = getAccessToken();
-    if (!token || archivingId) return;
-    setArchivingId(email.id);
-
-    if (isSpecialView) {
-      const inInbox = email.labelIds.includes('INBOX');
-      const originalLabels = email.labelIds;
-
-      if (inInbox) {
-        // Archive: remove INBOX
-        const updatedLabels = email.labelIds.filter((l) => l !== 'INBOX');
-        setEmails((prev) => prev.map((e) => (e.id === email.id ? { ...e, labelIds: updatedLabels } : e)));
-        try {
-          await modifyThread(token, email.threadId, { removeLabelIds: ['INBOX'] });
-          window.dispatchEvent(new CustomEvent('cleave:refresh', { detail: { sectionId: 'primary' } }));
-          const undoFn = async () => {
-            const t = getAccessToken();
-            if (!t) return;
-            try {
-              await modifyThread(t, email.threadId, { addLabelIds: ['INBOX'] });
-              setEmails((prev) => prev.map((e) => (e.id === email.id ? { ...e, labelIds: originalLabels } : e)));
-              window.dispatchEvent(new CustomEvent('cleave:refresh', { detail: { sectionId: 'primary' } }));
-            } catch { toast.error('undo failed'); }
-          };
-          onUndoReady?.(undoFn);
-          toast('archived', {
-            action: { label: 'undo (Z)', onClick: undoFn },
-            duration: 3000,
-            onDismiss: () => onUndoReady?.(null),
-            onAutoClose: () => onUndoReady?.(null),
-          });
-        } catch (err) {
-          setEmails((prev) => prev.map((e) => (e.id === email.id ? { ...e, labelIds: originalLabels } : e)));
-          toast.error(`failed: ${err instanceof Error ? err.message : 'unknown'}`);
-        }
-      } else {
-        // Unarchive: look up Gmail filters to find the right section, fallback to INBOX
-        const match = await resolveSection(token, email.fromEmail);
-        const restoreLabel = match?.label ?? 'INBOX';
-        const restoreName = match?.name ?? 'Inbox';
-        const updatedLabels = [...email.labelIds, restoreLabel];
-        setEmails((prev) => prev.map((e) => (e.id === email.id ? { ...e, labelIds: updatedLabels } : e)));
-        try {
-          await modifyThread(token, email.threadId, { addLabelIds: [restoreLabel] });
-          // Refresh the target section so the email appears there
-          const targetSectionId = restoreLabel === 'INBOX' ? 'primary' : allSections.find((s) => s.gmailLabel === restoreLabel)?.id;
-          if (targetSectionId) window.dispatchEvent(new CustomEvent('cleave:refresh', { detail: { sectionId: targetSectionId } }));
-          const undoFn = async () => {
-            const t = getAccessToken();
-            if (!t) return;
-            try {
-              await modifyThread(t, email.threadId, { removeLabelIds: [restoreLabel] });
-              setEmails((prev) => prev.map((e) => (e.id === email.id ? { ...e, labelIds: originalLabels } : e)));
-              if (targetSectionId) window.dispatchEvent(new CustomEvent('cleave:refresh', { detail: { sectionId: targetSectionId } }));
-            } catch { toast.error('undo failed'); }
-          };
-          onUndoReady?.(undoFn);
-          toast(`moved to ${restoreName}`, {
-            action: { label: 'undo (Z)', onClick: undoFn },
-            duration: 3000,
-            onDismiss: () => onUndoReady?.(null),
-            onAutoClose: () => onUndoReady?.(null),
-          });
-        } catch (err) {
-          setEmails((prev) => prev.map((e) => (e.id === email.id ? { ...e, labelIds: originalLabels } : e)));
-          toast.error(`failed: ${err instanceof Error ? err.message : 'unknown'}`);
-        }
-      }
-      setArchivingId(null);
-      return;
-    }
-
-    if (!emails.some((e) => e.threadId === email.threadId)) {
-      await archiveOutsideList(token, email);
-      setArchivingId(null);
-      return;
-    }
-
-    const originalEmails = emails;
-    const emailIndex = emails.findIndex((e) => e.id === email.id);
-    removeFromList(email);
-    const removeLabels = section.gmailLabel ? [section.gmailLabel] : ['INBOX'];
+    if (!token || archivingRef.current.has(email.threadId)) return;
+    archivingRef.current.add(email.threadId);
     try {
-      await modifyThread(token, email.threadId, { removeLabelIds: removeLabels });
-      const undoFn = async () => {
-        const t = getAccessToken();
-        if (!t) return;
-        try {
-          await modifyThread(t, email.threadId, { addLabelIds: removeLabels });
-          setEmails((prev) => {
-            const next = [...prev];
-            next.splice(Math.min(emailIndex, prev.length), 0, email);
-            onEmailCountChange?.(next.length);
-            return next;
-          });
-        } catch { toast.error('undo failed'); }
-      };
-      onUndoReady?.(undoFn);
-      toast('archived', {
-        action: { label: 'undo (Z)', onClick: undoFn },
-        duration: 3000,
-        onDismiss: () => onUndoReady?.(null),
-        onAutoClose: () => onUndoReady?.(null),
-      });
+      if (isSpecialView) await toggleArchived(token, email);
+      else if (!emails.some((e) => e.threadId === email.threadId)) await archiveOutsideList(token, email);
+      else await archiveFromList(token, email);
     } catch (err) {
-      setEmails(originalEmails);
-      onEmailCountChange?.(originalEmails.length);
       toast.error(`archive failed: ${err instanceof Error ? err.message : 'unknown'}`);
     } finally {
-      setArchivingId(null);
+      archivingRef.current.delete(email.threadId);
     }
+  }
+
+  // Special views (Sent, Starred, ...) keep the row in the list and only change its
+  // archived state. Unarchiving uses the Gmail filters to find the right section.
+  async function toggleArchived(token: string, email: ParsedEmail) {
+    const setLabels = (labelIds: string[]) =>
+      updateList((prev) => prev.map((e) => (e.id === email.id ? { ...e, labelIds } : e)));
+    const refresh = (label: string) => {
+      const target = allSections.find((s) => (s.gmailLabel ?? 'INBOX') === label);
+      if (target) window.dispatchEvent(new CustomEvent('cleave:refresh', { detail: { sectionId: target.id } }));
+    };
+    const archive = email.labelIds.includes('INBOX');
+    const match = archive ? null : await resolveSection(token, email.fromEmail);
+    const label = match?.label ?? 'INBOX';
+    const add = { addLabelIds: [label] };
+    const remove = { removeLabelIds: [label] };
+
+    setLabels(archive ? email.labelIds.filter((l) => l !== label) : [...email.labelIds, label]);
+    try {
+      await modifyThread(token, email.threadId, archive ? remove : add);
+    } catch (err) {
+      setLabels(email.labelIds);
+      throw err;
+    }
+    refresh(label);
+    offerUndo(archive ? 'archived' : `moved to ${match?.name ?? 'Inbox'}`, async (t) => {
+      await modifyThread(t, email.threadId, archive ? add : remove);
+      setLabels(email.labelIds);
+      refresh(label);
+    });
+  }
+
+  async function archiveFromList(token: string, email: ParsedEmail) {
+    const index = emailsRef.current.findIndex((e) => e.threadId === email.threadId);
+    const labels = [section.gmailLabel ?? 'INBOX'];
+    removeFromList(email);
+    try {
+      await modifyThread(token, email.threadId, { removeLabelIds: labels });
+    } catch (err) {
+      insertInList(email, index);
+      throw err;
+    }
+    offerUndo('archived', async (t) => {
+      await modifyThread(t, email.threadId, { addLabelIds: labels });
+      insertInList(email, index);
+    });
   }
 
   // Archive an open email that isn't in this section's list (e.g. a search result).
   async function archiveOutsideList(token: string, email: ParsedEmail) {
-    try {
-      // Look up the thread's real labels so undo restores exactly what was removed
-      const thread = await getThread(token, email.threadId);
-      const current = new Set((thread.messages ?? []).flatMap((m) => m.labelIds ?? []));
-      const removed = ['INBOX', ...sectionLabelIds].filter((id) => current.has(id));
-      if (removed.length === 0) { toast('already archived'); return; }
+    // Look up the thread's real labels so undo restores exactly what was removed
+    const thread = await getThread(token, email.threadId);
+    const current = new Set((thread.messages ?? []).flatMap((m) => m.labelIds ?? []));
+    const removed = ['INBOX', ...sectionLabelIds].filter((id) => current.has(id));
+    if (removed.length === 0) { toast('already archived'); return; }
 
-      const refreshAffected = () => {
-        for (const s of allSections) {
-          if (removed.includes(s.gmailLabel ?? 'INBOX')) {
-            window.dispatchEvent(new CustomEvent('cleave:refresh', { detail: { sectionId: s.id } }));
-          }
+    const refreshAffected = () => {
+      for (const s of allSections) {
+        if (removed.includes(s.gmailLabel ?? 'INBOX')) {
+          window.dispatchEvent(new CustomEvent('cleave:refresh', { detail: { sectionId: s.id } }));
         }
-      };
-      await modifyThread(token, email.threadId, { removeLabelIds: removed });
+      }
+    };
+    await modifyThread(token, email.threadId, { removeLabelIds: removed });
+    refreshAffected();
+    offerUndo('archived', async (t) => {
+      await modifyThread(t, email.threadId, { addLabelIds: removed });
       refreshAffected();
-      const undoFn = async () => {
-        const t = getAccessToken();
-        if (!t) return;
-        try {
-          await modifyThread(t, email.threadId, { addLabelIds: removed });
-          refreshAffected();
-        } catch { toast.error('undo failed'); }
-      };
-      onUndoReady?.(undoFn);
-      toast('archived', {
-        action: { label: 'undo (Z)', onClick: undoFn },
-        duration: 3000,
-        onDismiss: () => onUndoReady?.(null),
-        onAutoClose: () => onUndoReady?.(null),
-      });
-    } catch (err) {
-      toast.error(`archive failed: ${err instanceof Error ? err.message : 'unknown'}`);
-    }
+    });
   }
 
   // Archive all emails in this section (with undo toast)
   async function archiveAll() {
+    // In Starred, Trash, etc. this would strip that label from every email
+    if (isSpecialView) { toast(`archive all doesn't work in ${section.name}`); return; }
     const token = getAccessToken();
     if (!token || emails.length === 0) return;
     const snapshot = [...emails];
-    const removeLabels = section.gmailLabel ? [section.gmailLabel] : ['INBOX'];
-    setEmails([]);
-    onEmailCountChange?.(0);
+    const labels = [section.gmailLabel ?? 'INBOX'];
+    // A few at a time: the list can hold hundreds, and Gmail limits bursts
+    const modifyAll = async (t: string, change: { addLabelIds?: string[]; removeLabelIds?: string[] }) => {
+      for (let i = 0; i < snapshot.length; i += 10) {
+        await Promise.all(snapshot.slice(i, i + 10).map((e) => modifyThread(t, e.threadId, change)));
+      }
+    };
+    snapshot.forEach((e) => archivingRef.current.add(e.threadId));
+    updateList(() => []);
     try {
-      await Promise.all(snapshot.map((e) => modifyThread(token, e.threadId, { removeLabelIds: removeLabels })));
-      const undoFn = async () => {
-        const t = getAccessToken();
-        if (!t) return;
-        try {
-          await Promise.all(snapshot.map((e) => modifyThread(t, e.threadId, { addLabelIds: removeLabels })));
-          setEmails(snapshot);
-          onEmailCountChange?.(snapshot.length);
-        } catch { toast.error('undo failed'); }
-      };
-      onUndoReady?.(undoFn);
-      toast(`archived ${snapshot.length}`, {
-        action: { label: 'undo (Z)', onClick: undoFn },
-        duration: 3000,
-        onDismiss: () => onUndoReady?.(null),
-        onAutoClose: () => onUndoReady?.(null),
+      await modifyAll(token, { removeLabelIds: labels });
+      offerUndo(`archived ${snapshot.length}`, async (t) => {
+        await modifyAll(t, { addLabelIds: labels });
+        await loadEmails(true);
       });
     } catch (err) {
-      setEmails(snapshot);
-      onEmailCountChange?.(snapshot.length);
       toast.error(`archive all failed: ${err instanceof Error ? err.message : 'unknown'}`);
+    } finally {
+      snapshot.forEach((e) => archivingRef.current.delete(e.threadId));
     }
+    // Some may have failed, and older emails may now fit in the list
+    await loadEmails(true);
   }
 
   async function toggleReadUnread(email: ParsedEmail) {
     const token = getAccessToken();
     if (!token) return;
     const wasUnread = email.isUnread;
-    setEmails((prev) => prev.map((e) => (e.id === email.id ? { ...e, isUnread: !wasUnread } : e)));
+    updateList((prev) => prev.map((e) => (e.id === email.id ? { ...e, isUnread: !wasUnread } : e)));
     try {
       await modifyThread(token, email.threadId, wasUnread ? { removeLabelIds: ['UNREAD'] } : { addLabelIds: ['UNREAD'] });
     } catch {
-      setEmails((prev) => prev.map((e) => (e.id === email.id ? { ...e, isUnread: wasUnread } : e)));
+      updateList((prev) => prev.map((e) => (e.id === email.id ? { ...e, isUnread: wasUnread } : e)));
       toast.error('mark read/unread failed');
     }
   }
@@ -384,12 +363,12 @@ export function InboxSection({
     const token = getAccessToken();
     if (!token) return;
     const wasStarred = email.isStarred;
-    setEmails((prev) => prev.map((e) => (e.id === email.id ? { ...e, isStarred: !wasStarred } : e)));
+    updateList((prev) => prev.map((e) => (e.id === email.id ? { ...e, isStarred: !wasStarred } : e)));
     try {
       await modifyMessage(token, email.id, wasStarred ? { removeLabelIds: ['STARRED'] } : { addLabelIds: ['STARRED'] });
       toast.success(wasStarred ? 'unstarred' : 'starred');
     } catch {
-      setEmails((prev) => prev.map((e) => (e.id === email.id ? { ...e, isStarred: wasStarred } : e)));
+      updateList((prev) => prev.map((e) => (e.id === email.id ? { ...e, isStarred: wasStarred } : e)));
       toast.error('star failed');
     }
   }
@@ -398,11 +377,11 @@ export function InboxSection({
     const token = getAccessToken();
     if (!token) return;
     const was = email.isImportant ?? false;
-    setEmails((prev) => prev.map((e) => (e.id === email.id ? { ...e, isImportant: !was } : e)));
+    updateList((prev) => prev.map((e) => (e.id === email.id ? { ...e, isImportant: !was } : e)));
     try {
       await modifyMessage(token, email.id, was ? { removeLabelIds: ['IMPORTANT'] } : { addLabelIds: ['IMPORTANT'] });
     } catch {
-      setEmails((prev) => prev.map((e) => (e.id === email.id ? { ...e, isImportant: was } : e)));
+      updateList((prev) => prev.map((e) => (e.id === email.id ? { ...e, isImportant: was } : e)));
       toast.error('mark important failed');
     }
   }
@@ -410,14 +389,13 @@ export function InboxSection({
   async function muteEmail(email: ParsedEmail) {
     const token = getAccessToken();
     if (!token) return;
-    const originalEmails = emails;
+    const index = emailsRef.current.findIndex((e) => e.threadId === email.threadId);
     removeFromList(email);
     try {
       await modifyThread(token, email.threadId, { addLabelIds: ['MUTED'], removeLabelIds: ['INBOX'] });
       toast.success('thread muted');
     } catch {
-      setEmails(originalEmails);
-      onEmailCountChange?.(originalEmails.length);
+      if (index !== -1) insertInList(email, index);
       toast.error('mute failed');
     }
   }
@@ -440,8 +418,7 @@ export function InboxSection({
       if (e.detail.sectionIndex !== sectionIndex) return;
       const email = emails[e.detail.emailIndex];
       if (!email) return;
-      if (email.isUnread) toggleReadUnread(email);
-      onPreviewEmail?.(email);
+      openEmail(email);
     };
     const replyHandler = (e: CustomEvent<TargetDetail>) => {
       if (e.detail.sectionId !== section.id) return;
@@ -479,46 +456,35 @@ export function InboxSection({
       if (!email) return;
       const token = getAccessToken();
       if (!token || !userEmail) return;
-      const originalEmails = emails;
+      const index = emailsRef.current.findIndex((em) => em.threadId === email.threadId);
+      const restore = () => { if (index !== -1) insertInList(email, index); };
       removeFromList(email);
       snoozeThread(token, email.threadId, userEmail, new Date(e.detail.until), email.subject).then(() => {
-        const undoFn = async () => {
-          const t = getAccessToken();
-          if (!t) return;
-          try {
-            await unsnoozeThread(t, email.threadId);
-            setEmails(originalEmails);
-            onEmailCountChange?.(originalEmails.length);
-          } catch { toast.error('undo failed'); }
-        };
-        onUndoReady?.(undoFn);
-        toast.success(`snoozed until ${e.detail.label}`, {
-          action: { label: 'Undo', onClick: () => { undoFn(); } },
+        offerUndo(`snoozed until ${e.detail.label}`, async (t) => {
+          await unsnoozeThread(t, email.threadId);
+          restore();
         });
       }).catch(() => {
-        setEmails(originalEmails);
-        onEmailCountChange?.(originalEmails.length);
+        restore();
         toast.error('snooze failed');
       });
     };
 
-    const refreshHandler = (e: CustomEvent<{ sectionId: string }>) => {
+    const refreshHandler = (e: CustomEvent<{ sectionId: string; onDone?: (ok: boolean) => void }>) => {
       if (e.detail.sectionId !== section.id) return;
-      loadEmails(true);
+      loadEmails(true).then((ok) => e.detail.onDone?.(ok));
+    };
+    const loadMoreHandler = (e: CustomEvent<TargetDetail>) => {
+      if (e.detail.sectionId === section.id) loadMore();
     };
     const removeThreadsHandler = (e: CustomEvent<{ threadIds: string[]; sectionId: string }>) => {
       if (e.detail.sectionId !== section.id) return;
       const idsToRemove = new Set(e.detail.threadIds);
-      keepSelection(emailsRef.current.filter((em) => !idsToRemove.has(em.threadId)));
-      setEmails((prev) => {
-        const next = prev.filter((em) => !idsToRemove.has(em.threadId));
-        onEmailCountChange?.(next.length);
-        return next;
-      });
+      updateList((prev) => prev.filter((em) => !idsToRemove.has(em.threadId)));
     };
     const syncEmailHandler = (e: CustomEvent<{ threadId: string; isStarred?: boolean; isUnread?: boolean; isImportant?: boolean }>) => {
       const { threadId, isStarred, isUnread, isImportant } = e.detail;
-      setEmails((prev) => prev.map((em) => {
+      updateList((prev) => prev.map((em) => {
         if (em.threadId !== threadId) return em;
         return {
           ...em,
@@ -530,6 +496,7 @@ export function InboxSection({
     };
 
     on('cleave:refresh', refreshHandler as EventListener);
+    on('cleave:load-more', loadMoreHandler as EventListener);
     on('cleave:remove-threads', removeThreadsHandler as EventListener);
     on('cleave:sync-email', syncEmailHandler as EventListener);
     on('cleave:archive', archiveHandler as EventListener);
@@ -545,6 +512,7 @@ export function InboxSection({
 
     return () => {
       off('cleave:refresh', refreshHandler as EventListener);
+      off('cleave:load-more', loadMoreHandler as EventListener);
       off('cleave:remove-threads', removeThreadsHandler as EventListener);
       off('cleave:sync-email', syncEmailHandler as EventListener);
       off('cleave:archive', archiveHandler as EventListener);
@@ -558,7 +526,7 @@ export function InboxSection({
       off('cleave:mute', muteHandler as EventListener);
       off('cleave:snooze', snoozeHandler as EventListener);
     };
-  }, [section.id, sectionIndex, emails, activeEmailIndex, archivingId]); // eslint-disable-line
+  }, [section.id, sectionIndex, emails, activeEmailIndex, hasMore, loadingMore, loading]); // eslint-disable-line
 
   const unreadCount = emails.filter((e) => e.isUnread).length;
 
@@ -588,7 +556,7 @@ export function InboxSection({
             <span
               style={{
                 fontFamily: 'var(--font-mono)',
-                fontSize: '9px',
+                fontSize: '11px',
                 color: 'var(--text-muted)',
                 display: 'inline-block',
                 transition: 'transform 120ms ease',
@@ -609,25 +577,17 @@ export function InboxSection({
               {section.name}
             </span>
             {!loading && !error && unreadCount > 0 && (
-              <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-accent)', fontSize: '10px', fontWeight: '600' }}>
+              <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-accent)', fontSize: '11px', fontWeight: '600' }}>
                 ({unreadCount})
               </span>
             )}
             {lastUpdated && (
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '9px', color: 'var(--text-muted)', opacity: 0.6 }}>
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-muted)' }}>
                 {formatLastUpdated(lastUpdated)}
               </span>
             )}
           </div>
 
-          <button
-            onClick={(e) => { e.stopPropagation(); loadEmails(); }}
-            className="opacity-0 hover:opacity-100 transition-opacity"
-            title="Refresh"
-            style={{ color: 'var(--text-muted)', fontSize: '12px', fontFamily: 'var(--font-mono)' }}
-          >
-            ↺
-          </button>
         </div>
       )}
 
@@ -698,7 +658,7 @@ export function InboxSection({
                           />
                           <span
                             style={{
-                              fontSize: '10px',
+                              fontSize: '11px',
                               color: 'var(--text-muted)',
                               letterSpacing: '0.1em',
                               textTransform: 'uppercase',
@@ -713,9 +673,8 @@ export function InboxSection({
                             <EmailRow
                               email={email}
                               isSelected={isActive && index === activeEmailIndex}
-                              isArchiving={archivingId === email.id}
                               sectionLabelIds={sectionLabelIds}
-                              onClick={() => { onSectionClick(); onEmailSelect?.(index); if (email.isUnread) toggleReadUnread(email); onPreviewEmail?.(email); }}
+                              onClick={() => { onSectionClick(); onEmailSelect?.(index); openEmail(email); }}
                               onHover={() => { onSectionClick(); onEmailSelect?.(index); }}
                               onSwipeLeft={() => archiveEmail(email)}
                               onSwipeRight={() => {
@@ -730,6 +689,18 @@ export function InboxSection({
                     );
                   });
               })()}
+              {hasMore && (
+                <div className="py-5 text-center">
+                  <button
+                    onClick={(e) => { e.stopPropagation(); loadMore(); }}
+                    disabled={loadingMore}
+                    className="px-4 py-2"
+                    style={{ fontSize: '12px', color: 'var(--text-secondary)', border: '1px solid var(--border-default)', borderRadius: '6px' }}
+                  >
+                    {loadingMore ? 'loading…' : 'load more'}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>

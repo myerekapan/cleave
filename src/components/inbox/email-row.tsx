@@ -3,12 +3,12 @@
 import { useRef, useState } from 'react';
 import { ParsedEmail } from '@/types/gmail';
 import { formatEmailDate, formatFutureDate, formatRelativeDate } from '@/lib/date-utils';
+import { getSnoozeLabelId } from '@/lib/gmail';
 import { Star, CheckCircle2 } from 'lucide-react';
 
 interface EmailRowProps {
   email: ParsedEmail;
   isSelected: boolean;
-  isArchiving: boolean;
   sectionLabelIds?: string[];
   onClick: () => void;
   onHover?: () => void;
@@ -19,7 +19,7 @@ interface EmailRowProps {
 const SWIPE_THRESHOLD = 96;
 const SWIPE_DEADZONE = 12;
 
-export function EmailRow({ email, isSelected, isArchiving, sectionLabelIds, onClick, onHover, onSwipeLeft, onSwipeRight }: EmailRowProps) {
+export function EmailRow({ email, isSelected, sectionLabelIds, onClick, onHover, onSwipeLeft, onSwipeRight }: EmailRowProps) {
   const touchStartX = useRef(0);
   const touchStartY = useRef(0);
   const [swipeOffset, setSwipeOffset] = useState(0);
@@ -81,11 +81,20 @@ export function EmailRow({ email, isSelected, isArchiving, sectionLabelIds, onCl
     !email.labelIds.includes('INBOX') &&
     !sectionLabelIds.some((id) => email.labelIds.includes(id));
 
-  const metaLabel = email.snoozeUntil
-    ? `returns ${formatFutureDate(email.snoozeUntil)}`
-    : email.reminderDate
-      ? `reminder returned ${formatRelativeDate(email.reminderDate)}`
-      : null;
+  // The snooze time stays readable on the thread after it comes back, so check
+  // whether it's still snoozed. A newer reply matters more than the old snooze.
+  const snoozeLabel = getSnoozeLabelId();
+  const isSnoozed = snoozeLabel ? email.labelIds.includes(snoozeLabel) : !email.labelIds.includes('INBOX');
+  const snoozeTime = email.snoozeUntil ? new Date(email.snoozeUntil).getTime() : 0;
+  let metaLabel: string | null = null;
+  if (email.snoozeUntil) {
+    if (isSnoozed) metaLabel = `returns ${formatFutureDate(email.snoozeUntil)}`;
+    else if (snoozeTime <= Date.now() && new Date(email.date).getTime() < snoozeTime) {
+      metaLabel = `snooze ended ${formatRelativeDate(email.snoozeUntil)}`;
+    }
+  } else if (email.reminderDate) {
+    metaLabel = `reminder returned ${formatRelativeDate(email.reminderDate)}`;
+  }
 
   return (
     <div className="relative overflow-hidden" style={{ touchAction: 'pan-y' }}>
@@ -115,8 +124,7 @@ export function EmailRow({ email, isSelected, isArchiving, sectionLabelIds, onCl
           fontSize: '12.5px',
           background: isSelected ? 'var(--selected-bg)' : 'transparent',
           borderLeft: isSelected ? '2px solid var(--selected-border)' : '2px solid transparent',
-          opacity: isArchiving ? 0.3 : 1,
-          transition: swipeOffset !== 0 ? 'none' : 'opacity 150ms ease, background 120ms ease',
+          transition: swipeOffset !== 0 ? 'none' : 'background 120ms ease',
           transform: swipeOffset !== 0 ? `translateX(${swipeOffset}px)` : undefined,
         }}
       >
@@ -126,7 +134,7 @@ export function EmailRow({ email, isSelected, isArchiving, sectionLabelIds, onCl
           style={{
             width: '8px',
             color: 'var(--accent-bright)',
-            fontSize: '10px',
+            fontSize: '11px',
             lineHeight: 1,
             transform: 'translateY(-1px)',
           }}
@@ -141,7 +149,7 @@ export function EmailRow({ email, isSelected, isArchiving, sectionLabelIds, onCl
             fontFamily: 'var(--font-serif)',
             fontSize: '14px',
             fontStyle: 'italic',
-            color: isUnread ? 'var(--text-primary)' : 'var(--text-muted)',
+            color: isUnread ? 'var(--text-primary)' : 'var(--text-secondary)',
             fontWeight: isUnread ? 500 : 400,
           }}
         >
@@ -157,7 +165,7 @@ export function EmailRow({ email, isSelected, isArchiving, sectionLabelIds, onCl
               style={{
                 fontFamily: 'var(--font-serif)',
                 fontSize: '14.5px',
-                color: isUnread ? 'var(--text-primary)' : 'var(--text-muted)',
+                color: isUnread ? 'var(--text-primary)' : 'var(--text-secondary)',
                 fontWeight: isUnread ? 500 : 400,
                 letterSpacing: '-0.005em',
                 marginRight: '10px',
@@ -169,7 +177,7 @@ export function EmailRow({ email, isSelected, isArchiving, sectionLabelIds, onCl
               <span
                 style={{
                   fontFamily: 'var(--font-sans)',
-                  fontSize: '10px',
+                  fontSize: '11px',
                   color: 'var(--text-muted)',
                   fontFeatureSettings: '"tnum"',
                   marginRight: '8px',
@@ -204,7 +212,7 @@ export function EmailRow({ email, isSelected, isArchiving, sectionLabelIds, onCl
         {email.hasAttachments && (
           <span
             title="has attachment"
-            style={{ fontSize: '10px', color: 'var(--text-muted)', flexShrink: 0 }}
+            style={{ fontSize: '11px', color: 'var(--text-muted)', flexShrink: 0 }}
           >
             ❧
           </span>
@@ -236,11 +244,12 @@ export function EmailRow({ email, isSelected, isArchiving, sectionLabelIds, onCl
         {/* Right-aligned date, uppercase tracking */}
         <span
           style={{
-            width: '52px',
+            minWidth: '52px',
+            whiteSpace: 'nowrap',
             flexShrink: 0,
             textAlign: 'right',
             color: 'var(--text-muted)',
-            fontSize: '10px',
+            fontSize: '11px',
             letterSpacing: '0.1em',
             textTransform: 'uppercase',
             fontFeatureSettings: '"tnum"',

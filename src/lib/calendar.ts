@@ -89,8 +89,12 @@ export async function createCalendarEvent(
   status: RsvpStatus
 ): Promise<CalendarEventRef> {
   const startDt = event.start ?? new Date();
-  const endDt = event.end ?? new Date(startDt.getTime() + 60 * 60 * 1000);
+  const endDt = event.end ?? new Date(startDt.getTime() + (event.allDay ? 24 : 1) * 60 * 60 * 1000);
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  // Whole-day events carry a plain date, otherwise they'd be added as midnight to midnight
+  const when = (d: Date) => event.allDay
+    ? { date: [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-') }
+    : { dateTime: d.toISOString(), timeZone: tz };
 
   const body: Record<string, unknown> = {
     iCalUID: event.uid,
@@ -98,8 +102,8 @@ export async function createCalendarEvent(
     description: event.description ?? undefined,
     status: 'confirmed',
     sequence: event.sequence,
-    start: { dateTime: startDt.toISOString(), timeZone: tz },
-    end: { dateTime: endDt.toISOString(), timeZone: tz },
+    start: when(startDt),
+    end: when(endDt),
     location: event.location ?? undefined,
     organizer: event.organizerEmail
       ? { email: event.organizerEmail, ...(event.organizer ? { displayName: event.organizer } : {}) }
@@ -145,8 +149,8 @@ export async function createCalendarEvent(
       summary: event.summary,
       description: event.description ?? undefined,
       status: 'confirmed',
-      start: { dateTime: startDt.toISOString(), timeZone: tz },
-      end: { dateTime: endDt.toISOString(), timeZone: tz },
+      start: when(startDt),
+      end: when(endDt),
       location: event.location ?? undefined,
       attendees: [{ email: userEmail, responseStatus: status }],
       reminders: { useDefault: true },

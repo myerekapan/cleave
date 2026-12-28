@@ -104,12 +104,12 @@ export function SnoozeModal({ onSelect, onClose }: SnoozeModalProps) {
               }}
             />
             {input && parsedDate && (
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '10px', color: 'var(--text-muted)', flexShrink: 0 }}>
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-muted)', flexShrink: 0 }}>
                 {formatParsedDate(parsedDate)}
               </span>
             )}
             {input && !parsedDate && (
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '10px', color: 'var(--text-error, #e55)', flexShrink: 0 }}>
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-error, #e55)', flexShrink: 0 }}>
                 invalid
               </span>
             )}
@@ -131,14 +131,14 @@ export function SnoozeModal({ onSelect, onClose }: SnoozeModalProps) {
               onClick={() => submit(opt)}
             >
               <span style={{ fontSize: '13px', color: 'var(--text-primary)' }}>{opt.label}</span>
-              <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>{opt.sublabel}</span>
+              <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{opt.sublabel}</span>
             </button>
           ))}
         </div>
 
         {/* Footer */}
         <div className="px-4 py-2" style={{ borderTop: '1px solid var(--border-subtle)' }}>
-          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '9px', color: 'var(--text-muted)' }}>
+          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-muted)' }}>
             ↑↓ navigate · ↵ select · type to set custom time
           </span>
         </div>

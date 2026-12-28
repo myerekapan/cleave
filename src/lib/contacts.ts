@@ -1,3 +1,4 @@
+import { getAccessToken } from '@/lib/gmail-token';
 import { listMessages, getMessageRecipientHeaders } from '@/lib/gmail';
 import { parseRecipientHeader, type Recipient } from '@/lib/recipients';
 
@@ -39,7 +40,8 @@ export function getContactIndex(userEmail: string): ContactIndex | null {
 }
 
 function writeContactIndex(userEmail: string, index: ContactIndex): void {
-  if (typeof window === 'undefined') return;
+  // An index build can finish after sign-out; don't bring the data back
+  if (typeof window === 'undefined' || !getAccessToken()) return;
   try {
     window.localStorage.setItem(storageKey(userEmail), JSON.stringify(index));
   } catch {

@@ -41,7 +41,7 @@ export function CommandBar() {
                 className="px-1.5 py-0.5 text-center"
                 style={{
                   fontFamily: 'var(--font-mono)',
-                  fontSize: '10px',
+                  fontSize: '11px',
                   color: 'var(--text-muted)',
                   background: 'var(--bg-elevated)',
                   border: '1px solid var(--border-default)',
@@ -57,7 +57,7 @@ export function CommandBar() {
           <span
             style={{
               fontFamily: 'var(--font-mono)',
-              fontSize: '10px',
+              fontSize: '11px',
               color: 'var(--text-muted)',
             }}
           >
