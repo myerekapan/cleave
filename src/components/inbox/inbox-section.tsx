@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Section } from '@/types/preferences';
 import { GmailApiError, ParsedEmail } from '@/types/gmail';
-import { fetchSectionEmails, getSnoozeLabelId, listFilters, modifyMessage, modifyThread, snoozeThread, unsnoozeThread } from '@/lib/gmail';
+import { fetchSectionEmails, getSnoozeLabelId, getThread, listFilters, modifyMessage, modifyThread, snoozeThread, unsnoozeThread } from '@/lib/gmail';
 import { ComposeState } from './compose-pane';
 import { getAccessToken, getActiveEmail } from '@/lib/gmail-token';
 import { EmailRow } from './email-row';
@@ -12,6 +12,9 @@ import { toast } from 'sonner';
 import { bucketLabel, dayBucket, type DayBucket } from '@/lib/date-utils';
 
 const REFRESH_INTERVAL_MS = 60_000;
+
+/** `email` is set when an email is open; otherwise the action applies to the selected row. */
+type TargetDetail = { sectionId: string; email?: ParsedEmail };
 
 interface InboxSectionProps {
   section: Section;
@@ -70,6 +73,29 @@ export function InboxSection({
 
   const emailsRef = useRef<ParsedEmail[]>([]);
   emailsRef.current = emails;
+  const activeEmailIndexRef = useRef(activeEmailIndex);
+  activeEmailIndexRef.current = activeEmailIndex;
+
+  // Selection is stored as an index, so when the list changes underneath the
+  // user (new mail, bulk moves) move the index to stay on the same thread.
+  function keepSelection(next: ParsedEmail[]) {
+    const selected = emailsRef.current[activeEmailIndexRef.current];
+    if (!selected) return;
+    const index = next.findIndex((e) => e.threadId === selected.threadId);
+    if (index !== -1 && index !== activeEmailIndexRef.current) onEmailSelect?.(index);
+  }
+
+  function targetEmail(detail: TargetDetail): ParsedEmail | undefined {
+    if (!detail.email) return emails[activeEmailIndex];
+    return emails.find((e) => e.threadId === detail.email!.threadId) ?? detail.email;
+  }
+
+  function removeFromList(email: ParsedEmail) {
+    const next = emails.filter((e) => e.threadId !== email.threadId);
+    keepSelection(next);
+    setEmails(next);
+    onEmailCountChange?.(next.length);
+  }
 
   // Scope the cache by active account so swapping accounts doesn't show
   // the previous account's threads. The component is also remounted on
@@ -99,6 +125,7 @@ export function InboxSection({
         ? [...sectionLabelIds, ...(getSnoozeLabelId() ? [getSnoozeLabelId()!] : [])]
         : undefined;
       const { emails: results, hasMore: more } = await fetchSectionEmails(token, section.gmailLabel, 100, existing, excludeIds);
+      keepSelection(results);
       setEmails(results);
       setHasMore(more);
       onEmailCountChange?.(results.length);
@@ -127,7 +154,7 @@ export function InboxSection({
     return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
   }, [section.gmailLabel, section.id]); // eslint-disable-line
   useEffect(() => { onUnreadCountChange?.(emails.filter((e) => e.isUnread).length); }, [emails]); // eslint-disable-line
-  useEffect(() => { onSelectedEmailChange?.(emails[activeEmailIndex] ?? null); }, [emails, activeEmailIndex]); // eslint-disable-line
+  useEffect(() => { onSelectedEmailChange?.(emails[activeEmailIndex] ?? null); }, [emails, activeEmailIndex, !!onSelectedEmailChange]); // eslint-disable-line
   useEffect(() => { selectedRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, [activeEmailIndex]);
 
   // Archive single email (with undo toast)
@@ -228,10 +255,15 @@ export function InboxSection({
       return;
     }
 
+    if (!emails.some((e) => e.threadId === email.threadId)) {
+      await archiveOutsideList(token, email);
+      setArchivingId(null);
+      return;
+    }
+
     const originalEmails = emails;
     const emailIndex = emails.findIndex((e) => e.id === email.id);
-    setEmails((prev) => prev.filter((e) => e.id !== email.id));
-    onEmailCountChange?.(emails.length - 1);
+    removeFromList(email);
     const removeLabels = section.gmailLabel ? [section.gmailLabel] : ['INBOX'];
     try {
       await modifyThread(token, email.threadId, { removeLabelIds: removeLabels });
@@ -261,6 +293,44 @@ export function InboxSection({
       toast.error(`archive failed: ${err instanceof Error ? err.message : 'unknown'}`);
     } finally {
       setArchivingId(null);
+    }
+  }
+
+  // Archive an open email that isn't in this section's list (e.g. a search result).
+  async function archiveOutsideList(token: string, email: ParsedEmail) {
+    try {
+      // Look up the thread's real labels so undo restores exactly what was removed
+      const thread = await getThread(token, email.threadId);
+      const current = new Set((thread.messages ?? []).flatMap((m) => m.labelIds ?? []));
+      const removed = ['INBOX', ...sectionLabelIds].filter((id) => current.has(id));
+      if (removed.length === 0) { toast('already archived'); return; }
+
+      const refreshAffected = () => {
+        for (const s of allSections) {
+          if (removed.includes(s.gmailLabel ?? 'INBOX')) {
+            window.dispatchEvent(new CustomEvent('cleave:refresh', { detail: { sectionId: s.id } }));
+          }
+        }
+      };
+      await modifyThread(token, email.threadId, { removeLabelIds: removed });
+      refreshAffected();
+      const undoFn = async () => {
+        const t = getAccessToken();
+        if (!t) return;
+        try {
+          await modifyThread(t, email.threadId, { addLabelIds: removed });
+          refreshAffected();
+        } catch { toast.error('undo failed'); }
+      };
+      onUndoReady?.(undoFn);
+      toast('archived', {
+        action: { label: 'undo (Z)', onClick: undoFn },
+        duration: 3000,
+        onDismiss: () => onUndoReady?.(null),
+        onAutoClose: () => onUndoReady?.(null),
+      });
+    } catch (err) {
+      toast.error(`archive failed: ${err instanceof Error ? err.message : 'unknown'}`);
     }
   }
 
@@ -341,8 +411,7 @@ export function InboxSection({
     const token = getAccessToken();
     if (!token) return;
     const originalEmails = emails;
-    setEmails((prev) => prev.filter((e) => e.id !== email.id));
-    onEmailCountChange?.(emails.length - 1);
+    removeFromList(email);
     try {
       await modifyThread(token, email.threadId, { addLabelIds: ['MUTED'], removeLabelIds: ['INBOX'] });
       toast.success('thread muted');
@@ -358,9 +427,9 @@ export function InboxSection({
     const on = (name: string, fn: EventListener) => window.addEventListener(name, fn);
     const off = (name: string, fn: EventListener) => window.removeEventListener(name, fn);
 
-    const archiveHandler = (e: CustomEvent<{ sectionId: string }>) => {
+    const archiveHandler = (e: CustomEvent<TargetDetail>) => {
       if (e.detail.sectionId !== section.id) return;
-      const email = emails[activeEmailIndex];
+      const email = targetEmail(e.detail);
       if (email) archiveEmail(email);
     };
     const archiveAllHandler = (e: CustomEvent<{ sectionId: string }>) => {
@@ -374,45 +443,44 @@ export function InboxSection({
       if (email.isUnread) toggleReadUnread(email);
       onPreviewEmail?.(email);
     };
-    const replyHandler = (e: CustomEvent<{ sectionId: string }>) => {
+    const replyHandler = (e: CustomEvent<TargetDetail>) => {
       if (e.detail.sectionId !== section.id) return;
-      const email = emails[activeEmailIndex];
+      const email = targetEmail(e.detail);
       if (email) onCompose?.({ mode: 'reply', email });
     };
-    const forwardHandler = (e: CustomEvent<{ sectionId: string }>) => {
+    const forwardHandler = (e: CustomEvent<TargetDetail>) => {
       if (e.detail.sectionId !== section.id) return;
-      const email = emails[activeEmailIndex];
+      const email = targetEmail(e.detail);
       if (email) onCompose?.({ mode: 'forward', email });
     };
-    const markUnreadHandler = (e: CustomEvent<{ sectionId: string }>) => {
+    const markUnreadHandler = (e: CustomEvent<TargetDetail>) => {
       if (e.detail.sectionId !== section.id) return;
-      const email = emails[activeEmailIndex];
+      const email = targetEmail(e.detail);
       if (email) toggleReadUnread(email);
     };
-    const starHandler = (e: CustomEvent<{ sectionId: string }>) => {
+    const starHandler = (e: CustomEvent<TargetDetail>) => {
       if (e.detail.sectionId !== section.id) return;
-      const email = emails[activeEmailIndex];
+      const email = targetEmail(e.detail);
       if (email) toggleStar(email);
     };
-    const importantHandler = (e: CustomEvent<{ sectionId: string }>) => {
+    const importantHandler = (e: CustomEvent<TargetDetail>) => {
       if (e.detail.sectionId !== section.id) return;
-      const email = emails[activeEmailIndex];
+      const email = targetEmail(e.detail);
       if (email) toggleImportant(email);
     };
-    const muteHandler = (e: CustomEvent<{ sectionId: string }>) => {
+    const muteHandler = (e: CustomEvent<TargetDetail>) => {
       if (e.detail.sectionId !== section.id) return;
-      const email = emails[activeEmailIndex];
+      const email = targetEmail(e.detail);
       if (email) muteEmail(email);
     };
-    const snoozeHandler = (e: CustomEvent<{ sectionId: string; label: string; until: string }>) => {
+    const snoozeHandler = (e: CustomEvent<TargetDetail & { label: string; until: string }>) => {
       if (e.detail.sectionId !== section.id) return;
-      const email = emails[activeEmailIndex];
+      const email = targetEmail(e.detail);
       if (!email) return;
       const token = getAccessToken();
       if (!token || !userEmail) return;
       const originalEmails = emails;
-      setEmails((prev) => prev.filter((em) => em.id !== email.id));
-      onEmailCountChange?.(emails.length - 1);
+      removeFromList(email);
       snoozeThread(token, email.threadId, userEmail, new Date(e.detail.until), email.subject).then(() => {
         const undoFn = async () => {
           const t = getAccessToken();
@@ -441,6 +509,7 @@ export function InboxSection({
     const removeThreadsHandler = (e: CustomEvent<{ threadIds: string[]; sectionId: string }>) => {
       if (e.detail.sectionId !== section.id) return;
       const idsToRemove = new Set(e.detail.threadIds);
+      keepSelection(emailsRef.current.filter((em) => !idsToRemove.has(em.threadId)));
       setEmails((prev) => {
         const next = prev.filter((em) => !idsToRemove.has(em.threadId));
         onEmailCountChange?.(next.length);

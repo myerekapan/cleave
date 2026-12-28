@@ -32,6 +32,8 @@ export interface GmailLabel {
 
 export interface GmailThread {
   id: string;
+  /** Changes whenever anything in the thread changes (new message, labels). */
+  historyId?: string;
   snippet: string;
   messages: GmailMessage[];
 }
@@ -39,6 +41,8 @@ export interface GmailThread {
 export interface ParsedEmail {
   id: string;
   threadId: string;
+  /** Thread historyId when this row was fetched; used to spot stale cached rows. */
+  historyId?: string;
   labelIds: string[];
   subject: string;
   from: string;

@@ -11,12 +11,6 @@ import { ParsedEvent, RsvpStatus, parseIcsFromBase64url, formatEventDate } from 
 import { CalendarEventRef, findCalendarEvent, createCalendarEvent, updateCalendarRsvp, getMyResponseStatus } from '@/lib/calendar';
 import { toast } from 'sonner';
 
-const SUPERHUMAN_REMINDER_EMAILS = ['reminder@superhuman.com', 'reminders@superhuman.com'];
-
-function isSuperhumanReminder(msg: ThreadMessage): boolean {
-  return SUPERHUMAN_REMINDER_EMAILS.some((e) => msg.fromEmail.toLowerCase() === e);
-}
-
 function HeaderActionButton({
   icon,
   label,
@@ -139,8 +133,7 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
 
     // Always fetch as thread after a send (message count may have changed)
     getThreadMessages(token, email.threadId)
-      .then(async (raw) => {
-        const msgs = raw.filter((m) => !isSuperhumanReminder(m));
+      .then(async (msgs) => {
         setMessages(msgs);
         setActiveIndex(msgs.length - 1);
         onMessagesLoaded?.(msgs);

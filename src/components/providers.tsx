@@ -205,23 +205,19 @@ export function Providers({ children }: { children: React.ReactNode }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, user]);
 
-  // Kick off contact-index build once we have a user + access token.
+  // Build the contact index for the active account, and again after a switch.
   useEffect(() => {
     if (loading || !user?.email) return;
 
     function tryBuild() {
       const token = getAccessToken();
-      const email = user?.email;
-      if (!token || !email) return false;
-      ensureContactIndex(token, email);
-      return true;
+      const email = getActiveEmail() ?? user?.email;
+      if (token && email) ensureContactIndex(token, email);
     }
 
-    if (tryBuild()) return;
-
-    const onTokenReady = () => { tryBuild(); };
-    window.addEventListener('cleave:token-ready', onTokenReady);
-    return () => window.removeEventListener('cleave:token-ready', onTokenReady);
+    tryBuild();
+    window.addEventListener('cleave:token-ready', tryBuild);
+    return () => window.removeEventListener('cleave:token-ready', tryBuild);
   }, [loading, user]);
 
   const signOut = useCallback(async () => {

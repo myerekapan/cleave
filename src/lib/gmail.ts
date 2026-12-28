@@ -236,7 +236,7 @@ export async function getThread(token: string, threadId: string): Promise<GmailT
 export async function listThreads(
   token: string,
   options: { labelIds?: string[]; query?: string; maxResults?: number; pageToken?: string }
-): Promise<{ threads: { id: string }[]; nextPageToken?: string; resultSizeEstimate?: number }> {
+): Promise<{ threads: { id: string; historyId?: string }[]; nextPageToken?: string; resultSizeEstimate?: number }> {
   const params = new URLSearchParams();
   params.set('maxResults', String(options.maxResults ?? 25));
   if (options.query) params.set('q', options.query);
@@ -577,12 +577,13 @@ export async function fetchSectionEmails(
     for (const e of existingEmails) existingMap.set(e.threadId, e);
   }
 
-  // Only fetch threads we don't already have. For the snoozed view, also re-fetch
+  // Only fetch threads that are new or changed since they were cached (a new
+  // reply or label change bumps historyId). For the snoozed view, also re-fetch
   // any cached entry missing snoozeUntil (cache from before the field existed).
   const newThreads = existingEmails
     ? threads.filter((t) => {
         const cached = existingMap.get(t.id);
-        if (!cached) return true;
+        if (!cached || cached.historyId !== t.historyId) return true;
         if (isSnoozed && !cached.snoozeUntil) return true;
         return false;
       })
@@ -590,7 +591,10 @@ export async function fetchSectionEmails(
 
   const newDetails = newThreads.length > 0 ? await batchGetThreads(token, newThreads) : [];
   const newParsed = new Map<string, ParsedEmail>();
-  for (const t of newDetails) newParsed.set(t.id, parseThread(t));
+  // Store the historyId from the list call, not from the later detail call: if
+  // the thread changes in between, the worst case is one extra fetch next time.
+  const historyIds = new Map(threads.map((t) => [t.id, t.historyId]));
+  for (const t of newDetails) newParsed.set(t.id, { ...parseThread(t), historyId: historyIds.get(t.id) });
 
   // Merge: use new data for new threads, reuse existing for known threads
   let parsed = threads.map((t) => newParsed.get(t.id) ?? existingMap.get(t.id)!);
@@ -1052,7 +1056,6 @@ async function resolveInlineImages(
   });
 }
 
-// Fetch all messages in a thread with their full bodies
 export interface ThreadMessage {
   id: string;
   from: string;
@@ -1073,13 +1076,17 @@ export interface ThreadMessage {
   icsRef: IcsRef | null;
 }
 
+// Fetch all messages in a thread with their full bodies. Snooze markers and
+// reminders are left out, so callers never show them or reply to them.
 export async function getThreadMessages(
   token: string,
   threadId: string
 ): Promise<ThreadMessage[]> {
   const res = await gmailFetch(token, `/threads/${threadId}?format=full`);
   const thread: GmailThread = await res.json();
-  return Promise.all((thread.messages ?? []).map(async (msg) => {
+  const all = thread.messages ?? [];
+  const real = all.filter((m) => !isReminderOrSnoozeMarker(m));
+  return Promise.all((real.length > 0 ? real : all).map(async (msg) => {
     const headers = msg.payload?.headers ?? [];
     const get = (name: string) =>
       fixMojibake(decodeRfc2047(headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? ''));
