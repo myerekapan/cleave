@@ -5,6 +5,7 @@ import { ParsedEmail } from '@/types/gmail';
 import { sendMessage, getThreadMessages, type ThreadMessage } from '@/lib/gmail';
 import { getAccessToken } from '@/lib/gmail-token';
 import { parseRecipientHeader, type Recipient } from '@/lib/recipients';
+import { sanitizeEmailHtml } from '@/lib/sanitize';
 import { getContactIndex, rankContacts, recordSentRecipients, type ContactEntry } from '@/lib/contacts';
 import { Minimize2, X, Send, Paperclip } from 'lucide-react';
 
@@ -86,7 +87,7 @@ function buildQuoteParts(email: ParsedEmail, lastMsg: ThreadMessage) {
 
 /** For local preview inside compose */
 function buildQuotePreviewHtml(attr: string, body: string) {
-  return `<div style="margin-bottom:8px;font-size:11px;color:var(--text-muted)">${attr}</div>${body}`;
+  return `<div style="margin-bottom:8px;font-size:11px;color:var(--text-muted)">${attr}</div>${sanitizeEmailHtml(body)}`;
 }
 
 /** For the actual sent email — uses gmail_quote class so Gmail auto-hides it */
@@ -415,7 +416,7 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
   function setEditorHtml(html: string) {
     requestAnimationFrame(() => {
       if (!editableRef.current) return;
-      editableRef.current.innerHTML = html;
+      editableRef.current.innerHTML = sanitizeEmailHtml(html);
       // Place cursor at the very start
       const sel = window.getSelection();
       const firstDiv = editableRef.current.querySelector('div');
@@ -453,13 +454,18 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
         // Reply-all: To = sender only, Cc = everyone else (original To + Cc, minus self).
         // Reply (single): To = sender only, no Cc.
         const sender: Recipient = { name: lastMsg.fromName, email: lastMsg.fromEmail };
-        const senderEmail = sender.email.toLowerCase();
         const originalTo = parseRecipientHeader(lastMsg.to);
         const originalCc = parseRecipientHeader(lastMsg.cc);
+        // Replying to my own message continues the conversation with the people
+        // I wrote to. Falls back to the sender for a note to self.
+        const sentByMe = excludeSelf([sender], userEmail).length === 0;
+        const othersInTo = dedup(excludeSelf(originalTo, userEmail));
+        const to = sentByMe && othersInTo.length > 0 ? othersInTo : [sender];
+        const toEmails = new Set(to.map((r) => r.email.toLowerCase()));
         const everyone = dedup(excludeSelf([...originalTo, ...originalCc], userEmail))
-          .filter((r) => r.email.toLowerCase() !== senderEmail);
+          .filter((r) => !toEmails.has(r.email.toLowerCase()));
 
-        setToRecipients([sender]);
+        setToRecipients(to);
         setCcRecipients(replyAll ? everyone : []);
 
         const parts = buildQuoteParts(email, lastMsg);
@@ -469,7 +475,7 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
         setInitialized(true);
       }).catch(() => {
         if (!cancelled) {
-          setToRecipients([{ name: email.fromName, email: email.fromEmail }]);
+          setToRecipients(excludeSelf([{ name: email.fromName, email: email.fromEmail }], userEmail));
           setEditorHtml('<div><br></div>');
           setInitialized(true);
         }
@@ -756,6 +762,8 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
               maxHeight: inline ? '300px' : '400px',
               lineHeight: '1.6',
               cursor: 'text',
+              // Keep positioned elements in forwarded mail from covering the app
+              contain: 'layout paint',
             }}
           />
 
@@ -789,6 +797,7 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
                     paddingLeft: '12px',
                     fontSize: '12px',
                     maxHeight: '200px',
+                    contain: 'layout paint',
                     lineHeight: '1.5',
                   }}
                   dangerouslySetInnerHTML={{ __html: quotePreviewHtml }}

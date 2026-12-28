@@ -115,15 +115,16 @@ async function runWithConcurrency<T, R>(
   return results;
 }
 
-let building: Promise<ContactIndex> | null = null;
+const building = new Map<string, Promise<ContactIndex>>();
 
 export function buildContactIndex(
   token: string,
   userEmail: string,
 ): Promise<ContactIndex> {
-  if (building) return building;
-  building = (async () => {
-    const userEmailLower = userEmail.toLowerCase();
+  const userEmailLower = userEmail.toLowerCase();
+  const inFlight = building.get(userEmailLower);
+  if (inFlight) return inFlight;
+  const build = (async () => {
     const entries: Record<string, ContactEntry> = {};
     let pageToken: string | undefined;
     let fetched = 0;
@@ -173,8 +174,10 @@ export function buildContactIndex(
     return index;
   })();
 
-  building.finally(() => { building = null; });
-  return building;
+  building.set(userEmailLower, build);
+  const done = () => { building.delete(userEmailLower); };
+  build.then(done, done);
+  return build;
 }
 
 export function ensureContactIndex(token: string, userEmail: string): void {

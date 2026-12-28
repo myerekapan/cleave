@@ -74,6 +74,8 @@ function extractLinksFromMessages(messages: ThreadMessage[]): LinkOption[] {
       seen.add(href);
       try {
         const url = new URL(href);
+        // Anything else (e.g. javascript:) could run inside the app when opened
+        if (url.protocol !== 'https:' && url.protocol !== 'http:') continue;
         const label = text && text !== href ? text : url.hostname + (url.pathname !== '/' ? url.pathname : '');
         links.push({
           id: String(links.length),
@@ -331,7 +333,10 @@ export function SplitInbox() {
     setPreviewEmail(null);
   }, [activeSectionIndex, sections, specialView]);
 
+  // When an email is open, actions must target that email. It may be a search
+  // result that isn't the selected row, or isn't in this section at all.
   function dispatchToSection(event: string, extra: Record<string, unknown> = {}) {
+    if (previewEmail) extra = { email: previewEmail, ...extra };
     if (specialView) {
       window.dispatchEvent(new CustomEvent(event, { detail: { sectionId: specialView.id, ...extra } }));
       return;
@@ -341,7 +346,19 @@ export function SplitInbox() {
     window.dispatchEvent(new CustomEvent(event, { detail: { sectionId: section.id, ...extra } }));
   }
 
+  function isPreviewOutsideList() {
+    return !!previewEmail && selectedEmailRef.current?.threadId !== previewEmail.threadId;
+  }
+
   const archiveSelected = useCallback(() => {
+    // The open email isn't the selected row, so there is no "next" to move to
+    if (isPreviewOutsideList()) {
+      dispatchToSection('cleave:archive');
+      setPreviewEmail(null);
+      previewMessagesRef.current = [];
+      return;
+    }
+
     const wasPreviewOpen = !!previewEmail;
     const prevIdx = currentEmailIndex;
     const prevCount = emailCounts[activeSectionId] ?? 0;
@@ -632,7 +649,7 @@ export function SplitInbox() {
   }
 
   async function createSectionFromSender() {
-    const email = selectedEmailRef.current;
+    const email = previewEmail ?? selectedEmailRef.current;
     if (!email) { toast.error('no email selected'); return; }
     const token = getAccessToken();
     if (!token) { toast.error('not authenticated'); return; }
@@ -698,7 +715,7 @@ export function SplitInbox() {
   }
 
   async function addSenderToSection(preselectedSection?: Section) {
-    const email = selectedEmailRef.current;
+    const email = previewEmail ?? selectedEmailRef.current;
     if (!email) { toast.error('no email selected'); return; }
     const token = getAccessToken();
     if (!token) { toast.error('not authenticated'); return; }
@@ -1011,7 +1028,7 @@ export function SplitInbox() {
               onSectionClick={() => setActiveSectionId(section.id)}
               onEmailSelect={(idx) => setActiveEmailIndices((prev) => ({ ...prev, [section.id]: idx }))}
               onUndoReady={(fn) => { lastUndoRef.current = fn; }}
-              onSelectedEmailChange={activeSectionIndex === i ? (email) => { selectedEmailRef.current = email; } : undefined}
+              onSelectedEmailChange={activeSectionIndex === i && !specialView ? (email) => { selectedEmailRef.current = email; } : undefined}
               onPreviewEmail={setPreviewEmail}
               onCompose={setComposeState}
               onRequestSnooze={() => setShowSnooze(true)}
@@ -1048,7 +1065,7 @@ export function SplitInbox() {
           <FullscreenEmail
             ref={fullscreenRef}
             email={previewEmail}
-            userEmail={user?.email ?? undefined}
+            userEmail={activeEmail ?? user?.email ?? undefined}
             archiveLabel={archiveLabel}
             composeState={composeState?.mode !== 'new' ? composeState : null}
             onClose={() => { setPreviewEmail(null); previewMessagesRef.current = []; }}
@@ -1110,7 +1127,7 @@ export function SplitInbox() {
       {/* Sidebar menu */}
       {showSidebar && (
         <SidebarMenu
-          userEmail={user?.email ?? undefined}
+          userEmail={activeEmail ?? user?.email ?? undefined}
           sections={sections}
           activeSectionId={activeSectionId}
           specialViewId={specialView?.id ?? null}
@@ -1137,7 +1154,7 @@ export function SplitInbox() {
       {composeState && (composeState.mode === 'new' || !previewEmail) && (
         <ComposePane
           {...composeState}
-          userEmail={user?.email ?? undefined}
+          userEmail={activeEmail ?? user?.email ?? undefined}
           onClose={() => setComposeState(null)}
         />
       )}
@@ -1215,12 +1232,14 @@ export function SplitInbox() {
       {showSnooze && (
         <SnoozeModal
           onSelect={(until, label) => {
+            const outsideList = isPreviewOutsideList();
             dispatchToSection('cleave:snooze', { label, until: until.toISOString() });
             setShowSnooze(false);
             if (previewEmail) {
               setPreviewEmail(null);
               previewMessagesRef.current = [];
             }
+            if (outsideList) return;
             if (specialView) {
               setSpecialViewEmailIndex((i) => Math.min(i, Math.max(0, specialViewEmailCount - 2)));
             } else {
