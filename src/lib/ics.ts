@@ -5,6 +5,8 @@ export interface ParsedEvent {
   summary: string | null;
   start: Date | null;
   end: Date | null;
+  /** Whole-day event. As in the ICS file, `end` is the day after the last day. */
+  allDay: boolean;
   location: string | null;
   organizer: string | null;
   organizerEmail: string | null;
@@ -36,7 +38,7 @@ function parseIcs(ics: string): ParsedEvent {
   const unfolded = ics.replace(/\r?\n[ \t]/g, '');
   const lines = unfolded.split(/\r?\n/);
 
-  const result: ParsedEvent = { summary: null, start: null, end: null, location: null, organizer: null, organizerEmail: null, description: null, sequence: 0, image: null, uid: null, attendeeStatus: null, method: null, status: null };
+  const result: ParsedEvent = { summary: null, start: null, end: null, allDay: false, location: null, organizer: null, organizerEmail: null, description: null, sequence: 0, image: null, uid: null, attendeeStatus: null, method: null, status: null };
 
   let inVEvent = false;
   for (const line of lines) {
@@ -70,6 +72,7 @@ function parseIcs(ics: string): ParsedEvent {
       case 'DTSTART': {
         const tzidMatch = params.match(/TZID=([^;:]+)/i);
         result.start = parseIcsDate(value, tzidMatch?.[1]);
+        result.allDay = /^\d{8}$/.test(value.trim());
         break;
       }
       case 'DTEND': {
@@ -270,10 +273,16 @@ function unescapeIcs(value: string): string {
   return value.replace(/\\n/g, '\n').replace(/\\,/g, ',').replace(/\\;/g, ';').replace(/\\\\/g, '\\');
 }
 
-export function formatEventDate(start: Date, end: Date | null): string {
-  const dateStr = start.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
-  const startTime = start.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-  if (!end) return `${dateStr} · ${startTime}`;
-  const endTime = end.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-  return `${dateStr} · ${startTime} – ${endTime}`;
+export function formatEventDate({ start, end, allDay }: { start: Date; end: Date | null; allDay: boolean }): string {
+  const formatDay = (d: Date) =>
+    d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+  const formatTime = (d: Date) => d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  if (allDay) {
+    const lastDay = end ? new Date(end.getFullYear(), end.getMonth(), end.getDate() - 1) : start;
+    return lastDay > start ? `${formatDay(start)} – ${formatDay(lastDay)} · all day` : `${formatDay(start)} · all day`;
+  }
+  if (!end) return `${formatDay(start)} · ${formatTime(start)}`;
+  // Name the end day too when the event runs past midnight
+  const endText = start.toDateString() === end.toDateString() ? formatTime(end) : `${formatDay(end)} · ${formatTime(end)}`;
+  return `${formatDay(start)} · ${formatTime(start)} – ${endText}`;
 }

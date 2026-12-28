@@ -90,7 +90,7 @@ export default function SettingsPage() {
             >
               settings
             </h1>
-            <p className="mt-0.5" style={{ color: 'var(--text-muted)', fontSize: '10px' }}>
+            <p className="mt-0.5" style={{ color: 'var(--text-muted)', fontSize: '11px' }}>
               {activeEmail ?? user?.email ?? 'preferences'}
             </p>
           </div>
@@ -139,7 +139,7 @@ export default function SettingsPage() {
                     >
                       {account.email}
                     </p>
-                    <p className="mt-0.5" style={{ color: 'var(--text-muted)', fontSize: '10px' }}>
+                    <p className="mt-0.5" style={{ color: 'var(--text-muted)', fontSize: '11px' }}>
                       {account.source === 'supabase' ? 'primary' : 'linked'}
                     </p>
                   </div>
@@ -194,7 +194,7 @@ export default function SettingsPage() {
                   <p style={{ color: 'var(--text-primary)', fontSize: '12px' }}>
                     {section.name}
                   </p>
-                  <p className="mt-0.5 truncate" style={{ color: 'var(--text-muted)', fontSize: '10px' }}>
+                  <p className="mt-0.5 truncate" style={{ color: 'var(--text-muted)', fontSize: '11px' }}>
                     {section.gmailLabel ? `Cleave/${section.name}` : 'inbox'}
                   </p>
                 </div>
@@ -245,18 +245,18 @@ export default function SettingsPage() {
           className="mt-12 p-4 space-y-1.5"
           style={{ border: '1px solid var(--border-subtle)' }}
         >
-          <p style={{ color: 'var(--text-muted)', fontSize: '10px' }}>
+          <p style={{ color: 'var(--text-muted)', fontSize: '11px' }}>
             sections are derived from Gmail labels prefixed with Cleave/.
           </p>
-          <p style={{ color: 'var(--text-muted)', fontSize: '10px' }}>
+          <p style={{ color: 'var(--text-muted)', fontSize: '11px' }}>
             create sections via ⌘K → &quot;create section from sender&quot;.
           </p>
-          <p style={{ color: 'var(--text-muted)', fontSize: '10px' }}>
+          <p style={{ color: 'var(--text-muted)', fontSize: '11px' }}>
             emails are never stored — fetched live from gmail.
           </p>
         </div>
 
-        <p className="mt-6" style={{ color: 'var(--text-muted)', fontSize: '10px', opacity: 0.6 }}>
+        <p className="mt-6" style={{ color: 'var(--text-muted)', fontSize: '11px', opacity: 0.6 }}>
           press esc to go back
         </p>
       </div>

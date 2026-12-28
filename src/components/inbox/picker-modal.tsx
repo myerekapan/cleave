@@ -18,10 +18,13 @@ interface PickerModalProps {
 export function PickerModal({ title, options, onSelect, onClose }: PickerModalProps) {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
+  const selectedRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     containerRef.current?.focus();
   }, []);
+
+  useEffect(() => { selectedRef.current?.scrollIntoView({ block: 'nearest' }); }, [selectedIndex]);
 
   function handleKeyDown(e: React.KeyboardEvent) {
     e.nativeEvent.stopImmediatePropagation();
@@ -51,8 +54,9 @@ export function PickerModal({ title, options, onSelect, onClose }: PickerModalPr
       <div
         ref={containerRef}
         tabIndex={0}
-        className="w-72 outline-none"
+        className="w-72 outline-none flex flex-col"
         style={{
+          maxHeight: '80vh',
           background: 'var(--bg-surface)',
           border: '1px solid var(--border-default)',
           boxShadow: '0 8px 32px rgba(0,0,0,0.12)',
@@ -65,7 +69,7 @@ export function PickerModal({ title, options, onSelect, onClose }: PickerModalPr
             {title}
           </p>
         </div>
-        <div>
+        <div className="overflow-y-auto">
           {options.map((opt, i) => (
             <button
               key={opt.id}
@@ -75,18 +79,20 @@ export function PickerModal({ title, options, onSelect, onClose }: PickerModalPr
                 borderLeft: i === selectedIndex ? '2px solid var(--selected-border)' : '2px solid transparent',
                 fontFamily: 'var(--font-mono)',
               }}
-              onMouseEnter={() => setSelectedIndex(i)}
+              ref={i === selectedIndex ? selectedRef : null}
+              // Move, not enter: scrolling a row under a still mouse must not select it
+              onMouseMove={() => setSelectedIndex(i)}
               onClick={() => onSelect(opt.id)}
             >
               <span style={{ fontSize: '13px', color: 'var(--text-primary)' }}>{opt.label}</span>
               {opt.sublabel && (
-                <span style={{ fontSize: '10px', color: 'var(--text-muted)', marginLeft: '8px' }}>{opt.sublabel}</span>
+                <span style={{ fontSize: '11px', color: 'var(--text-muted)', marginLeft: '8px' }}>{opt.sublabel}</span>
               )}
             </button>
           ))}
         </div>
         <div className="px-4 py-2" style={{ borderTop: '1px solid var(--border-subtle)' }}>
-          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '9px', color: 'var(--text-muted)' }}>
+          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-muted)' }}>
             ↑↓ navigate · ↵ select · Esc close
           </span>
         </div>

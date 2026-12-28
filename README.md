@@ -10,7 +10,7 @@ Cleave is **not a hosted service**. It's a self-hosted, browser-based Gmail UI y
 
 ## Why
 
-Gmail is fine until your inbox is doing five jobs at once: receipts, newsletters, work threads, GitHub noise, calendar invites. Cleave lets you pin any Gmail label as a side-by-side section, switch between them with `H`/`L`, and keep moving with `J`/`K`/`E`. No tabs, no folders to babysit, no clients syncing in the background — it's a thin keyboard UI on top of the Gmail API.
+Gmail is fine until your inbox is doing five jobs at once: receipts, newsletters, work threads, GitHub noise, calendar invites. Cleave lets you pin any Gmail label as a side-by-side section, switch between them with `Tab`, and keep moving with `J`/`K`/`E`. No tabs, no folders to babysit, no clients syncing in the background — it's a thin keyboard UI on top of the Gmail API.
 
 ## Features
 
@@ -20,12 +20,12 @@ Gmail is fine until your inbox is doing five jobs at once: receipts, newsletters
 - **Snooze, mute, archive-all** — real Gmail actions, not local hacks
 - **Search** — straight to Gmail's search syntax
 - **Calendar peek** — quick view of upcoming events from your Google Calendar
-- **No storage** — emails live in Gmail, tokens live in your browser's `sessionStorage`. Nothing else stores email content.
+- **No server storage** - emails live in Gmail. Your browser caches list rows (sender, subject, preview) and recent contacts in `localStorage` so the inbox opens fast; signing out deletes them.
 
 ## Privacy & data flow
 
 - **Auth**: Supabase Google OAuth (you provide your own Supabase project + Google client)
-- **Tokens**: stored in browser `sessionStorage`, refreshed via `/api/refresh-token` (server route that holds your `GOOGLE_CLIENT_SECRET`)
+- **Tokens**: access tokens are kept in browser `sessionStorage` and refresh tokens in `localStorage`, refreshed via `/api/refresh-token` (server route that holds your `GOOGLE_CLIENT_SECRET`)
 - **Gmail API calls**: made directly from the browser to Google
 - **No database tables**: there is no Cleave database. Supabase only holds the auth user record.
 
@@ -98,18 +98,23 @@ Then set the env vars in the Vercel dashboard and update the OAuth redirect URIs
 | Key | Action |
 |-----|--------|
 | `J` / `K` | Next / previous email |
-| `H` / `L` | Previous / next section |
+| `Tab` / `Shift+Tab` | Next / previous section |
+| `Enter` / `O` | Open email |
+| `N` | Open next email |
 | `E` | Archive |
+| `Shift+A` | Archive all in section |
 | `S` | Star |
-| `R` | Reply |
+| `R` | Reply (`Enter` also works in an open email) |
 | `F` | Forward |
 | `M` | Mute thread |
-| `Z` | Snooze |
-| `U` | Mark unread |
+| `H` | Snooze |
+| `Z` | Undo |
+| `U` | Mark read / unread |
 | `I` | Mark important |
-| `Enter` | Open in Gmail |
 | `C` | Compose |
 | `/` | Search |
+| `G` then `I`/`S`/`T`/`Z`/`D`/`P`/`H`/`A` | Go to inbox, starred, sent, snoozed, drafts, spam, trash, all mail |
+| `Cmd+O` | Open links in an email |
 | `Cmd+K` | Command palette |
 | `,` | Settings |
 | `?` | Show all shortcuts |

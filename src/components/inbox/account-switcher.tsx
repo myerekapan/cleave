@@ -162,7 +162,7 @@ export function AccountSwitcher({ onSignOut }: AccountSwitcherProps) {
                 {acc.source === 'supabase' && (
                   <span
                     style={{
-                      fontSize: '10px',
+                      fontSize: '11px',
                       color: 'var(--text-muted)',
                       opacity: 0.6,
                       flexShrink: 0,

@@ -1,6 +1,19 @@
 import type { Metadata } from 'next';
+import { Fraunces, IBM_Plex_Sans } from 'next/font/google';
 import './globals.css';
 import { Providers } from '@/components/providers';
+
+const fraunces = Fraunces({
+  subsets: ['latin', 'latin-ext'],
+  style: ['normal', 'italic'],
+  axes: ['opsz'],
+  variable: '--font-fraunces',
+});
+const plex = IBM_Plex_Sans({
+  subsets: ['latin', 'latin-ext'],
+  style: ['normal', 'italic'],
+  variable: '--font-plex',
+});
 
 const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? 'http://localhost:3000';
 
@@ -38,7 +51,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className="h-full antialiased" style={{ colorScheme: 'light' }}>
+    <html lang="en" className={`${fraunces.variable} ${plex.variable} h-full antialiased`} style={{ colorScheme: 'light' }}>
       <body className="h-full">
         <Providers>{children}</Providers>
       </body>

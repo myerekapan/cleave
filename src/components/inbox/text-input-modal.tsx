@@ -65,7 +65,7 @@ export function TextInputModal({ title, defaultValue = '', placeholder, onConfir
           />
         </div>
         <div className="px-4 py-2" style={{ borderTop: '1px solid var(--border-subtle)' }}>
-          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '9px', color: 'var(--text-muted)' }}>
+          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-muted)' }}>
             ↵ confirm · Esc close
           </span>
         </div>

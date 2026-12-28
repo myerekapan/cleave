@@ -1,5 +1,5 @@
 import type { Attachment } from '@/types/gmail';
-import type { ThreadMessage } from '@/lib/gmail';
+import type { GmailDraft, ThreadMessage } from '@/lib/gmail';
 import type { Recipient } from '@/lib/recipients';
 
 /** Everything needed to reopen a compose pane exactly as the user left it. */
@@ -14,6 +14,8 @@ export interface ComposeDraft {
   quotePreviewHtml: string | null;
   quoteSendHtml: string | null;
   replyTarget: ThreadMessage | null;
+  /** The Gmail draft being edited, if any. */
+  gmailDraft: GmailDraft | null;
   /** False when the pane closed before the original message finished loading. */
   initialized: boolean;
 }
