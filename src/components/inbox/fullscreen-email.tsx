@@ -4,6 +4,7 @@ import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } f
 import { ParsedEmail, Attachment } from '@/types/gmail';
 import { getThreadMessages, getAttachment, ThreadMessage } from '@/lib/gmail';
 import { getAccessToken } from '@/lib/gmail-token';
+import { parseRecipientHeader } from '@/lib/recipients';
 import { formatRelativeDate } from '@/lib/date-utils';
 import { Paperclip, Download, ArrowLeft, Star, ChevronDown, Calendar, MapPin, Reply, Forward, Archive, ArchiveRestore } from 'lucide-react';
 import { ComposePane, ComposeState } from './compose-pane';
@@ -235,17 +236,9 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
 
   /** Parse a To/Cc header into individual display names or emails */
   function parseRecipients(header: string): string[] {
-    if (!header.trim()) return [];
-    return header.split(',').map((r) => {
-      const m = r.trim().match(/^"?([^"<]+)"?\s*<(.+?)>$/);
-      if (m) {
-        const email = m[2].toLowerCase();
-        if (userEmail && email === userEmail.toLowerCase()) return 'Me';
-        return m[1].trim();
-      }
-      const raw = r.trim();
-      if (userEmail && raw.toLowerCase() === userEmail.toLowerCase()) return 'Me';
-      return raw;
+    return parseRecipientHeader(header).map((r) => {
+      if (userEmail && r.email.toLowerCase() === userEmail.toLowerCase()) return 'Me';
+      return r.name === r.email.split('@')[0] ? r.email : r.name;
     });
   }
 
@@ -743,6 +736,7 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
               </div>
               {composeState && onComposeClose && (
                 <ComposePane
+                  key={`${composeState.mode}:${composeState.replyAll ?? true}`}
                   {...composeState}
                   replyToIndex={0}
                   userEmail={userEmail}
@@ -914,6 +908,7 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
                   </div>
                   {isActive && composeState && onComposeClose && (
                     <ComposePane
+                      key={`${composeState.mode}:${composeState.replyAll ?? true}`}
                       {...composeState}
                       replyToIndex={idx}
                       userEmail={userEmail}

@@ -1,10 +1,11 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ParsedEmail } from '@/types/gmail';
-import { sendMessage, getThreadMessages, type ThreadMessage } from '@/lib/gmail';
+import { ParsedEmail, Attachment } from '@/types/gmail';
+import { sendMessage, getThreadMessages, getAttachmentBytes, type ThreadMessage } from '@/lib/gmail';
 import { getAccessToken } from '@/lib/gmail-token';
 import { parseRecipientHeader, type Recipient } from '@/lib/recipients';
+import { draftKey, getDraft, saveDraft, deleteDraft } from '@/lib/compose-drafts';
 import { sanitizeEmailHtml } from '@/lib/sanitize';
 import { getContactIndex, rankContacts, recordSentRecipients, type ContactEntry } from '@/lib/contacts';
 import { Minimize2, X, Send, Paperclip } from 'lucide-react';
@@ -381,42 +382,101 @@ function RecipientInput({
 /* ---------- ComposePane ---------- */
 
 export function ComposePane({ mode, email, userEmail, messages: preloadedMessages, replyToIndex, replyAll = true, inline, onClose, onSent }: ComposePaneProps) {
-  const [toRecipients, setToRecipients] = useState<Recipient[]>([]);
-  const [ccRecipients, setCcRecipients] = useState<Recipient[]>([]);
-  const [bccRecipients, setBccRecipients] = useState<Recipient[]>([]);
-  const [subject, setSubject] = useState(() => initialSubject(mode, email));
+  const [key] = useState(() => draftKey(userEmail, mode, email?.threadId, replyAll));
+  const [draft] = useState(() => getDraft(key));
+  const [toRecipients, setToRecipients] = useState<Recipient[]>(draft?.to ?? []);
+  const [ccRecipients, setCcRecipients] = useState<Recipient[]>(draft?.cc ?? []);
+  const [bccRecipients, setBccRecipients] = useState<Recipient[]>(draft?.bcc ?? []);
+  const [subject, setSubject] = useState(() => draft?.subject ?? initialSubject(mode, email));
   const [sending, setSending] = useState(false);
   const [minimized, setMinimized] = useState(false);
-  const [initialized, setInitialized] = useState(false);
-  const [quotePreviewHtml, setQuotePreviewHtml] = useState<string | null>(null);
-  const [quoteSendHtml, setQuoteSendHtml] = useState<string | null>(null);
+  const [initialized, setInitialized] = useState(draft?.initialized ?? false);
+  const [quotePreviewHtml, setQuotePreviewHtml] = useState<string | null>(draft?.quotePreviewHtml ?? null);
+  const [quoteSendHtml, setQuoteSendHtml] = useState<string | null>(draft?.quoteSendHtml ?? null);
   const [quoteExpanded, setQuoteExpanded] = useState(false);
-  const [attachments, setAttachments] = useState<File[]>([]);
+  const [attachments, setAttachments] = useState<File[]>(draft?.attachments ?? []);
+  /** Files from the original message; downloaded when sending. */
+  const [forwardedAttachments, setForwardedAttachments] = useState<Attachment[]>(draft?.forwardedAttachments ?? []);
   const [isDragging, setIsDragging] = useState(false);
   const editableRef = useRef<HTMLDivElement>(null);
-  const replyTargetRef = useRef<ThreadMessage | null>(null);
+  const replyTargetRef = useRef<ThreadMessage | null>(draft?.replyTarget ?? null);
+  const editorHtmlRef = useRef(draft?.html ?? '');
+  const dirtyRef = useRef(!!draft);
+  const mountedRef = useRef(true);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dragCounterRef = useRef(0);
 
+  // Keep the draft current while the user works, so closing the pane in any way
+  // (Esc, opening another email, switching section) never loses it.
+  function persistDraft() {
+    if (!dirtyRef.current) return;
+    saveDraft(key, {
+      to: toRecipients,
+      cc: ccRecipients,
+      bcc: bccRecipients,
+      subject,
+      html: editorHtmlRef.current,
+      attachments,
+      forwardedAttachments,
+      quotePreviewHtml,
+      quoteSendHtml,
+      replyTarget: replyTargetRef.current,
+      initialized,
+    });
+  }
+
+  function dropDraft() {
+    dirtyRef.current = false;
+    deleteDraft(key);
+  }
+
+  /** Wraps a setter used for user edits, so the pane counts as a draft from then on. */
+  function edit<T>(set: (value: T) => void) {
+    return (value: T) => { dirtyRef.current = true; set(value); };
+  }
+
+  useEffect(persistDraft);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    if (draft) {
+      toast.dismiss('draft-kept');
+      setEditorHtml(draft.html);
+    }
+    return () => {
+      mountedRef.current = false;
+      if (dirtyRef.current) toast('draft kept, open it again to continue', { id: 'draft-kept' });
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   function addFiles(incoming: File[]) {
     if (incoming.length === 0) return;
-    const existingBytes = attachments.reduce((acc, f) => acc + f.size, 0);
+    const existingBytes = [...attachments, ...forwardedAttachments].reduce((acc, f) => acc + f.size, 0);
     const incomingBytes = incoming.reduce((acc, f) => acc + f.size, 0);
     if (existingBytes + incomingBytes > MAX_ATTACHMENTS_BYTES) {
       toast.error('attachments exceed 25MB limit');
       return;
     }
+    dirtyRef.current = true;
     setAttachments((prev) => [...prev, ...incoming]);
   }
 
   function removeAttachment(index: number) {
+    dirtyRef.current = true;
     setAttachments((prev) => prev.filter((_, i) => i !== index));
+  }
+
+  function removeForwardedAttachment(index: number) {
+    dirtyRef.current = true;
+    setForwardedAttachments((prev) => prev.filter((_, i) => i !== index));
   }
 
   function setEditorHtml(html: string) {
     requestAnimationFrame(() => {
       if (!editableRef.current) return;
       editableRef.current.innerHTML = sanitizeEmailHtml(html);
+      editorHtmlRef.current = editableRef.current.innerHTML;
       // Place cursor at the very start
       const sel = window.getSelection();
       const firstDiv = editableRef.current.querySelector('div');
@@ -471,23 +531,26 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
         const parts = buildQuoteParts(email, lastMsg);
         setQuotePreviewHtml(buildQuotePreviewHtml(parts.attr, parts.body));
         setQuoteSendHtml(buildQuoteSendHtml(parts.attr, parts.body));
-        setEditorHtml('<div><br></div>');
+        // Keep anything typed while the original was loading
+        setEditorHtml(editorHtmlRef.current || '<div><br></div>');
         setInitialized(true);
       }).catch(() => {
         if (!cancelled) {
           setToRecipients(excludeSelf([{ name: email.fromName, email: email.fromEmail }], userEmail));
-          setEditorHtml('<div><br></div>');
+          setEditorHtml(editorHtmlRef.current || '<div><br></div>');
           setInitialized(true);
         }
       });
     } else if (mode === 'forward') {
       messagesPromise.then((messages) => {
         if (cancelled) return;
-        setEditorHtml(buildForwardEditorHtml(messages, email.subject));
+        setEditorHtml(editorHtmlRef.current + buildForwardEditorHtml(messages, email.subject));
+        setForwardedAttachments(messages.flatMap((m) => m.attachments));
         setInitialized(true);
       }).catch(() => {
         if (!cancelled) {
-          setEditorHtml('<div><br></div>');
+          toast.error('could not load the original message');
+          onClose();
           setInitialized(true);
         }
       });
@@ -497,9 +560,14 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
   }, [mode, email, userEmail, initialized, replyAll, replyToIndex]);
 
   async function handleSend() {
-    if (toRecipients.length === 0 || sending) return;
+    if (!canSend) return;
     const token = getAccessToken();
     if (!token) { toast.error('not authenticated'); return; }
+    const totalBytes = [...attachments, ...forwardedAttachments].reduce((acc, f) => acc + f.size, 0);
+    if (totalBytes > MAX_ATTACHMENTS_BYTES) {
+      toast.error('attachments exceed 25MB limit, remove some to send');
+      return;
+    }
     setSending(true);
     try {
       let editorContent = editableRef.current?.innerHTML ?? '';
@@ -510,7 +578,7 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
       const sendHtml = editorContent
         ? `<html><body>${editorContent}</body></html>`
         : undefined;
-      const sendBody = editableRef.current?.textContent ?? '';
+      const sendBody = (editableRef.current?.innerText ?? '').replace(/\u00a0/g, ' ');
 
       const toStr = toRecipients.map((r) => r.email).join(', ');
       const ccStr = ccRecipients.length ? ccRecipients.map((r) => r.email).join(', ') : undefined;
@@ -523,15 +591,18 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
         ? [target.references, target.rfc2822MessageId].filter(Boolean).join(' ') || undefined
         : undefined;
 
-      const attachmentPayload = attachments.length > 0
-        ? await Promise.all(
-            attachments.map(async (f) => ({
-              filename: f.name,
-              mimeType: f.type || 'application/octet-stream',
-              data: new Uint8Array(await f.arrayBuffer()),
-            }))
-          )
-        : undefined;
+      const attachmentPayload = await Promise.all([
+        ...forwardedAttachments.map(async (a) => ({
+          filename: a.filename,
+          mimeType: a.mimeType || 'application/octet-stream',
+          data: await getAttachmentBytes(token, a),
+        })),
+        ...attachments.map(async (f) => ({
+          filename: f.name,
+          mimeType: f.type || 'application/octet-stream',
+          data: new Uint8Array(await f.arrayBuffer()),
+        })),
+      ]);
 
       await sendMessage(token, {
         to: toStr,
@@ -542,16 +613,20 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
         html: sendHtml,
         inReplyTo,
         references,
-        ...(attachmentPayload ? { attachments: attachmentPayload } : {}),
+        ...(attachmentPayload.length > 0 ? { attachments: attachmentPayload } : {}),
         ...(mode !== 'forward' && email?.threadId ? { threadId: email.threadId } : {}),
       });
       if (userEmail) {
         recordSentRecipients(userEmail, [...toRecipients, ...ccRecipients, ...bccRecipients]);
       }
+      dropDraft();
+      toast.dismiss('draft-kept');
       toast.success('sent');
-      setAttachments([]);
-      onSent?.();
-      onClose();
+      // The pane may have been closed while sending; don't close a newer one
+      if (mountedRef.current) {
+        onSent?.();
+        onClose();
+      }
     } catch (err) {
       toast.error(`send failed: ${err instanceof Error ? err.message : 'unknown'}`);
     } finally {
@@ -565,7 +640,8 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
   }
 
   const title = mode === 'new' ? 'new message' : mode === 'reply' ? 'reply' : 'forward';
-  const canSend = toRecipients.length > 0 && !sending;
+  // Replies and forwards must finish loading, or the quote and files would be missing
+  const canSend = toRecipients.length > 0 && !sending && (initialized || mode === 'new');
 
   const fieldStyle: React.CSSProperties = {
     fontFamily: 'var(--font-mono)',
@@ -688,22 +764,23 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
               <Minimize2 size={11} />
             </button>
           )}
-          <button onClick={onClose} style={{ color: 'var(--text-muted)' }} title="discard">
+          <button onClick={() => { dropDraft(); onClose(); }} style={{ color: 'var(--text-muted)' }} title="discard">
             <X size={12} />
           </button>
         </div>
       </div>
 
-      {!minimized && (
-        <>
+      {/* Hidden rather than removed when minimised, so the text stays */}
+      <div style={{ display: minimized ? 'none' : 'contents' }}>
           {/* To */}
           <RecipientInput
             label="To"
             recipients={toRecipients}
-            onChange={setToRecipients}
+            onChange={edit(setToRecipients)}
             userEmail={userEmail}
             moveLabel="Move to Cc"
             onMoveRecipient={(r, i) => {
+              dirtyRef.current = true;
               setToRecipients((prev) => prev.filter((_, idx) => idx !== i));
               setCcRecipients((prev) => [...prev, r]);
             }}
@@ -713,17 +790,18 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
           <RecipientInput
             label="Cc"
             recipients={ccRecipients}
-            onChange={setCcRecipients}
+            onChange={edit(setCcRecipients)}
             userEmail={userEmail}
             moveLabel="Move to To"
             onMoveRecipient={(r, i) => {
+              dirtyRef.current = true;
               setCcRecipients((prev) => prev.filter((_, idx) => idx !== i));
               setToRecipients((prev) => [...prev, r]);
             }}
           />
 
           {/* Bcc */}
-          <RecipientInput label="Bcc" recipients={bccRecipients} onChange={setBccRecipients} userEmail={userEmail} />
+          <RecipientInput label="Bcc" recipients={bccRecipients} onChange={edit(setBccRecipients)} userEmail={userEmail} />
 
           {/* Subject */}
           <div className="flex items-center gap-2 px-4 py-2" style={{ borderBottom: '1px solid var(--border-subtle)' }}>
@@ -734,7 +812,7 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
               width: '52px',
               flexShrink: 0,
             }}>subject</span>
-            <input type="text" value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="(no subject)" style={fieldStyle} />
+            <input type="text" value={subject} onChange={(e) => edit(setSubject)(e.target.value)} placeholder="(no subject)" style={fieldStyle} />
           </div>
 
           {/* Body — always contentEditable */}
@@ -742,6 +820,11 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
             ref={editableRef}
             contentEditable
             suppressContentEditableWarning
+            onInput={(e) => {
+              editorHtmlRef.current = e.currentTarget.innerHTML;
+              dirtyRef.current = true;
+              persistDraft();
+            }}
             className="px-4 py-3 overflow-y-auto"
             onPaste={(e) => {
               const pastedFiles = e.clipboardData?.files
@@ -807,12 +890,15 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
           )}
 
           {/* Attachments */}
-          {attachments.length > 0 && (
+          {attachments.length + forwardedAttachments.length > 0 && (
             <div
               className="flex flex-wrap gap-1.5 px-4 py-2"
               style={{ borderTop: '1px solid var(--border-subtle)' }}
             >
-              {attachments.map((f, i) => (
+              {[
+                ...forwardedAttachments.map((a, i) => ({ name: a.filename, size: a.size, remove: () => removeForwardedAttachment(i) })),
+                ...attachments.map((f, i) => ({ name: f.name, size: f.size, remove: () => removeAttachment(i) })),
+              ].map((f, i) => (
                 <div
                   key={`${f.name}-${i}`}
                   className="flex items-center gap-1.5 px-2 py-1"
@@ -841,7 +927,7 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
                     {formatFileSize(f.size)}
                   </span>
                   <button
-                    onClick={() => removeAttachment(i)}
+                    onClick={f.remove}
                     style={{ color: 'var(--text-muted)', flexShrink: 0, cursor: 'pointer' }}
                     title="remove"
                     type="button"
@@ -914,8 +1000,7 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
               </span>
             )}
           </div>
-        </>
-      )}
+      </div>
     </div>
   );
 }

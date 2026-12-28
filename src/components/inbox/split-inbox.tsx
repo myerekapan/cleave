@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
 import { useSections } from '@/hooks/use-sections';
 import { usePreferences } from '@/hooks/use-preferences';
 import { InboxSection } from './inbox-section';
@@ -410,6 +410,15 @@ export function SplitInbox() {
     }
   }
 
+  // A reply belongs to one thread. Close it when the open email changes, so it
+  // never shows under a different email. What was typed is kept as a draft.
+  const previewThreadId = previewEmail?.threadId;
+  useLayoutEffect(() => {
+    setComposeState((cur) =>
+      cur && cur.mode !== 'new' && cur.email?.threadId !== previewThreadId ? null : cur
+    );
+  }, [previewThreadId]);
+
   // Global keyboard handler
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -420,6 +429,10 @@ export function SplitInbox() {
         (e.target instanceof HTMLElement && e.target.isContentEditable)
       ) return;
       if (senderScopeModal || sectionPickerModal || nameInputModal || linkPickerLinks) return;
+
+      // While replying inside an email, keys typed outside the editor must not
+      // archive, navigate, etc.
+      if (composeState && composeState.mode !== 'new' && previewEmail && e.key !== 'Escape') return;
 
       // CMD+K → command palette
       if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
@@ -1067,7 +1080,7 @@ export function SplitInbox() {
             email={previewEmail}
             userEmail={activeEmail ?? user?.email ?? undefined}
             archiveLabel={archiveLabel}
-            composeState={composeState?.mode !== 'new' ? composeState : null}
+            composeState={composeState?.mode !== 'new' && composeState?.email?.threadId === previewEmail.threadId ? composeState : null}
             onClose={() => { setPreviewEmail(null); previewMessagesRef.current = []; }}
             onArchive={archiveSelected}
             onReply={() => setComposeState({ mode: 'reply', email: previewEmail })}
@@ -1153,6 +1166,7 @@ export function SplitInbox() {
       {/* Compose pane — floating only for new compose or when no email view is open */}
       {composeState && (composeState.mode === 'new' || !previewEmail) && (
         <ComposePane
+          key={`${composeState.mode}:${composeState.email?.threadId ?? ''}:${composeState.replyAll ?? true}`}
           {...composeState}
           userEmail={activeEmail ?? user?.email ?? undefined}
           onClose={() => setComposeState(null)}

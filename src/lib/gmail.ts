@@ -359,10 +359,13 @@ function isSuperhumanReminderMsg(msg: GmailMessage): boolean {
   return SUPERHUMAN_REMINDER_EMAILS.includes(email);
 }
 
+function getSubject(msg: GmailMessage): string {
+  return decodeRfc2047((msg.payload?.headers ?? [])
+    .find((h) => h.name.toLowerCase() === 'subject')?.value ?? '');
+}
+
 function isCleaveSnoozeMarker(msg: GmailMessage): boolean {
-  const subject = (msg.payload?.headers ?? [])
-    .find((h) => h.name.toLowerCase() === 'subject')?.value ?? '';
-  return CLEAVE_SNOOZE_SUBJECT_RE.test(subject);
+  return CLEAVE_SNOOZE_SUBJECT_RE.test(getSubject(msg));
 }
 
 function isReminderOrSnoozeMarker(msg: GmailMessage): boolean {
@@ -436,9 +439,7 @@ export async function processSnoozeReturns(token: string): Promise<number> {
     const markers = msgs.filter(isCleaveSnoozeMarker);
     if (!markers.length) continue;
     const latestMarker = markers[markers.length - 1];
-    const subject = (latestMarker.payload?.headers ?? [])
-      .find((h) => h.name.toLowerCase() === 'subject')?.value ?? '';
-    const match = subject.match(CLEAVE_SNOOZE_SUBJECT_RE);
+    const match = getSubject(latestMarker).match(CLEAVE_SNOOZE_SUBJECT_RE);
     if (!match) continue;
     const snoozeUntil = new Date(match[1]).getTime();
     if (isNaN(snoozeUntil) || snoozeUntil > now) continue;
@@ -496,8 +497,7 @@ export function parseThread(thread: GmailThread): ParsedEmail {
   // Extract snooze-until time from the latest Cleave snooze marker subject
   const snoozeMarkers = msgs.filter(isCleaveSnoozeMarker);
   const latestSnoozeSubject = snoozeMarkers.length > 0
-    ? ((snoozeMarkers[snoozeMarkers.length - 1].payload?.headers ?? [])
-        .find((h) => h.name.toLowerCase() === 'subject')?.value ?? '')
+    ? getSubject(snoozeMarkers[snoozeMarkers.length - 1])
     : '';
   const snoozeUntil = latestSnoozeSubject.match(CLEAVE_SNOOZE_SUBJECT_RE)?.[1];
   const display = realMsgs.length > 0 ? realMsgs : msgs;
@@ -703,7 +703,8 @@ function fixMojibake(str: string): string {
 
 // Decode RFC 2047 encoded-words in email headers (=?charset?encoding?text?=)
 function decodeRfc2047(value: string): string {
-  return value.replace(
+  // Whitespace between two encoded words is only folding, not part of the text
+  return value.replace(/\?=\s+=\?/g, '?==?').replace(
     /=\?([^?]+)\?(B|Q)\?([^?]*)\?=/gi,
     (_, charset: string, encoding: string, text: string) => {
       let bytes: Uint8Array;
@@ -803,6 +804,24 @@ function encodeHeaderWordIfNeeded(value: string): string {
   return `=?UTF-8?B?${btoa(binary)}?=`;
 }
 
+// RFC 2047 encode a subject line. An encoded word may be at most 75 characters,
+// so long subjects become several words, split between whole characters.
+function encodeSubject(value: string): string {
+  const subject = value.replace(/[\r\n]+/g, ' ');
+  const words: string[] = [];
+  let chunk = '';
+  for (const char of subject) {
+    if (new TextEncoder().encode(chunk + char).length > 45) {
+      words.push(chunk);
+      chunk = '';
+    }
+    chunk += char;
+  }
+  words.push(chunk);
+  if (encodeHeaderWordIfNeeded(subject) === subject) return subject;
+  return words.map((w) => `=?UTF-8?B?${bytesToBase64Wrapped(new TextEncoder().encode(w))}?=`).join('\r\n ');
+}
+
 // Send an email via Gmail API (RFC 2822, base64url encoded)
 export async function sendMessage(
   token: string,
@@ -814,11 +833,12 @@ export async function sendMessage(
   }
 ): Promise<void> {
   let message: string;
+  const body = opts.body.replace(/\r?\n/g, '\r\n');
 
   const headers = [`To: ${opts.to}`];
   if (opts.cc) headers.push(`Cc: ${opts.cc}`);
   if (opts.bcc) headers.push(`Bcc: ${opts.bcc}`);
-  headers.push(`Subject: ${opts.subject}`);
+  headers.push(`Subject: ${encodeSubject(opts.subject)}`);
   if (opts.inReplyTo) headers.push(`In-Reply-To: ${opts.inReplyTo}`);
   if (opts.references) headers.push(`References: ${opts.references}`);
 
@@ -844,7 +864,7 @@ export async function sendMessage(
         `--${altBoundary}`,
         'Content-Type: text/plain; charset=UTF-8',
         '',
-        opts.body,
+        body,
         '',
         `--${altBoundary}`,
         'Content-Type: text/html; charset=UTF-8',
@@ -854,7 +874,7 @@ export async function sendMessage(
         `--${altBoundary}--`,
       );
     } else {
-      lines.push('Content-Type: text/plain; charset=UTF-8', '', opts.body);
+      lines.push('Content-Type: text/plain; charset=UTF-8', '', body);
     }
 
     for (const att of opts.attachments!) {
@@ -883,7 +903,7 @@ export async function sendMessage(
       `--${boundary}`,
       'Content-Type: text/plain; charset=UTF-8',
       '',
-      opts.body,
+      body,
       '',
       `--${boundary}`,
       'Content-Type: text/html; charset=UTF-8',
@@ -897,7 +917,7 @@ export async function sendMessage(
       ...headers,
       'Content-Type: text/plain; charset=UTF-8',
       '',
-      opts.body,
+      body,
     ].join('\r\n');
   }
 
@@ -919,9 +939,10 @@ export async function getMessageBody(
   const headers = msg.payload?.headers ?? [];
   const toHeader = headers.find((h) => h.name.toLowerCase() === 'to')?.value ?? '';
   const ccHeader = headers.find((h) => h.name.toLowerCase() === 'cc')?.value ?? '';
+  const body = extractBodyFromPayload(msg.payload);
   return {
-    ...extractBodyFromPayload(msg.payload),
-    attachments: extractAttachments(messageId, msg.payload),
+    ...body,
+    attachments: extractAttachments(messageId, msg.payload, body.html),
     to: fixMojibake(decodeRfc2047(toHeader)),
     cc: fixMojibake(decodeRfc2047(ccHeader)),
   };
@@ -938,13 +959,20 @@ export async function getAttachment(
   return data.data; // base64url-encoded
 }
 
+export async function getAttachmentBytes(token: string, att: Attachment): Promise<Uint8Array> {
+  const data = await getAttachment(token, att.messageId, att.attachmentId);
+  return Uint8Array.from(atob(base64urlToBase64(data)), (c) => c.charCodeAt(0));
+}
+
 // Recursively extract attachment metadata from a message payload
-function extractAttachments(messageId: string, payload: GmailMessagePayload): Attachment[] {
+function extractAttachments(messageId: string, payload: GmailMessagePayload, html: string | null): Attachment[] {
   const attachments: Attachment[] = [];
   function walk(part: GmailMessagePayload) {
-    // Skip inline images (they have Content-ID and are rendered inside the HTML body)
-    const hasContentId = (part.headers ?? []).some((h) => h.name.toLowerCase() === 'content-id');
-    if (hasContentId && part.mimeType.startsWith('image/')) {
+    // Skip images shown inside the HTML body. A Content-ID alone isn't enough:
+    // some mail apps set one on ordinary attached photos too.
+    const contentId = (part.headers ?? []).find((h) => h.name.toLowerCase() === 'content-id')
+      ?.value.replace(/^<|>$/g, '');
+    if (contentId && html?.includes(`cid:${contentId}`) && part.mimeType.startsWith('image/')) {
       if (part.parts) part.parts.forEach(walk);
       return;
     }
@@ -1094,7 +1122,9 @@ export async function getThreadMessages(
     const nameMatch = from.match(/^"?([^"<]+)"?\s*<(.+?)>$/);
 
     const body = extractBodyFromPayload(msg.payload);
-    const inlineImages = extractInlineImages(msg.id, msg.payload);
+    const attachments = extractAttachments(msg.id, msg.payload, body.html);
+    const inlineImages = extractInlineImages(msg.id, msg.payload)
+      .filter((img) => body.html?.includes(`cid:${img.contentId}`));
     if (body.html && inlineImages.length > 0) {
       body.html = await resolveInlineImages(token, body.html, inlineImages);
     }
@@ -1110,7 +1140,7 @@ export async function getThreadMessages(
       rfc2822MessageId: get('Message-ID') || get('Message-Id'),
       references: get('References'),
       body,
-      attachments: extractAttachments(msg.id, msg.payload),
+      attachments,
       labelIds: msg.labelIds ?? [],
       icsRef: extractIcsRef(msg.id, msg.payload),
     };
