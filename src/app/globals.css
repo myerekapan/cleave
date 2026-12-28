@@ -43,6 +43,14 @@ html, body {
   overflow: hidden;
 }
 
+/* iOS zooms in on a focused field with text under 16px, and stays zoomed.
+   !important because the fields set their size inline. */
+@media (pointer: coarse) {
+  input, textarea, select, [contenteditable="true"] {
+    font-size: 16px !important;
+  }
+}
+
 ::-webkit-scrollbar {
   width: 3px;
   height: 3px;
