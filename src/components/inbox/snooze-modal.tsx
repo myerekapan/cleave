@@ -19,7 +19,9 @@ export function SnoozeModal({ onSelect, onClose }: SnoozeModalProps) {
   const parsedDate = useMemo(() => parseSnoozeInput(input), [input]);
 
   useEffect(() => {
-    inputRef.current?.focus();
+    // On touch screens the presets are one tap away, so don't open the keyboard
+    const isTouch = window.matchMedia('(pointer: coarse)').matches;
+    (isTouch ? containerRef : inputRef).current?.focus();
   }, []);
 
   function submit(option: SnoozeOption) {
@@ -70,6 +72,7 @@ export function SnoozeModal({ onSelect, onClose }: SnoozeModalProps) {
     >
       <div
         ref={containerRef}
+        tabIndex={-1}
         className="w-80 outline-none"
         style={{
           background: 'var(--bg-surface)',
@@ -96,7 +99,7 @@ export function SnoozeModal({ onSelect, onClose }: SnoozeModalProps) {
               value={input}
               onChange={(e) => { setInput(e.target.value); setSelectedIndex(0); }}
               placeholder="Try: 8 am, 3 days, aug 7"
-              className="flex-1 bg-transparent outline-none"
+              className="flex-1 min-w-0 bg-transparent outline-none"
               style={{
                 fontFamily: 'var(--font-mono)',
                 fontSize: '13px',
@@ -137,7 +140,7 @@ export function SnoozeModal({ onSelect, onClose }: SnoozeModalProps) {
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-2" style={{ borderTop: '1px solid var(--border-subtle)' }}>
+        <div className="px-4 py-2 pointer-coarse:hidden" style={{ borderTop: '1px solid var(--border-subtle)' }}>
           <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-muted)' }}>
             ↑↓ navigate · ↵ select · type to set custom time
           </span>
