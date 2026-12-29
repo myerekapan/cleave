@@ -78,8 +78,9 @@ export default function SettingsPage() {
         <div className="flex items-center gap-3 mb-10">
           <button
             onClick={() => router.push('/')}
-            className="flex items-center justify-center"
+            className="icon-btn"
             style={{ color: 'var(--text-muted)' }}
+            aria-label="Back to inbox"
           >
             <ArrowLeft size={14} />
           </button>
@@ -147,7 +148,9 @@ export default function SettingsPage() {
                 {account.source !== 'supabase' && (
                   <button
                     onClick={() => handleRemove(account)}
+                    className="icon-btn"
                     title={`Remove ${account.email}`}
+                    aria-label={`Remove ${account.email}`}
                     style={{ color: 'var(--text-muted)' }}
                   >
                     <X size={12} />
@@ -256,7 +259,7 @@ export default function SettingsPage() {
           </p>
         </div>
 
-        <p className="mt-6" style={{ color: 'var(--text-muted)', fontSize: '11px', opacity: 0.6 }}>
+        <p className="mt-6" style={{ color: 'var(--text-muted)', fontSize: '11px' }}>
           press esc to go back
         </p>
       </div>

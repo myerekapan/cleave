@@ -11,10 +11,10 @@ import { CommandPalette, Command } from './command-palette';
 import { PickerModal } from './picker-modal';
 import { SnoozeModal } from './snooze-modal';
 import { TextInputModal } from './text-input-modal';
-import { ComposePane, ComposeState } from './compose-pane';
+import { ComposePane, ComposeState, composeKey } from './compose-pane';
 import { CommandBar } from '@/components/ui/command-bar';
 import { EmailActionBar } from './email-action-bar';
-import { SidebarMenu } from './sidebar-menu';
+import { FEEDBACK_URL, SidebarMenu } from './sidebar-menu';
 import { useRouter } from 'next/navigation';
 import { Settings, Menu, Search, Bug, RefreshCw, PenLine } from 'lucide-react';
 import { useAuth } from '@/components/providers';
@@ -121,6 +121,7 @@ export function SplitInbox() {
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [showHelp, setShowHelp] = useState(false);
+  const [showCalendarPrompt, setShowCalendarPrompt] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [showSidebar, setShowSidebar] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
@@ -158,6 +159,7 @@ export function SplitInbox() {
   const [linkPickerLinks, setLinkPickerLinks] = useState<LinkOption[] | null>(null);
   const previewMessagesRef = useRef<ThreadMessage[]>([]);
   const fullscreenRef = useRef<FullscreenEmailHandle>(null);
+  const activeTabRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -260,25 +262,24 @@ export function SplitInbox() {
     const token = getAccessToken();
     if (!token) return;
     calendarAskedRef.current = true;
-    const answered = () => localStorage.setItem(CALENDAR_ASKED_KEY, '1');
-
     listLabels(token).then((labels) => {
       if (labels.some((l) => l.name.startsWith('Cleave/') && l.name.toLowerCase().includes('calendar'))) {
-        answered();
+        localStorage.setItem(CALENDAR_ASKED_KEY, '1');
         return;
       }
-      toast('Put calendar invites in their own section?', {
-        id: 'calendar-section',
-        description: 'This adds a Gmail filter that moves invites out of your inbox.',
-        duration: Infinity,
-        action: { label: 'yes', onClick: () => { answered(); void createCalendarSection(); } },
-        cancel: { label: 'no', onClick: answered },
-      });
+      setShowCalendarPrompt(true);
     }).catch(() => { /* ask again next time */ });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasToken]);
 
+  function answerCalendarPrompt(create: boolean) {
+    localStorage.setItem(CALENDAR_ASKED_KEY, '1');
+    setShowCalendarPrompt(false);
+    if (create) void createCalendarSection();
+  }
+
   async function createCalendarSection() {
+    setShowCalendarPrompt(false);
     const token = getAccessToken();
     if (!token) { toast.error('not authenticated'); return; }
     const toastId = toast.loading('creating Calendar section…');
@@ -314,11 +315,15 @@ export function SplitInbox() {
     }
   }
 
-  function goToView(id: string) {
-    const view = GO_TO_VIEWS.find((v) => v.id === id);
-    if (!view) return;
+  function goToSection(sectionId: string) {
+    setSpecialView(null);
     setPreviewEmail(null);
-    if (id === 'go-inbox') {
+    setActiveSectionId(sectionId);
+  }
+
+  function goToView(view: Section) {
+    setPreviewEmail(null);
+    if (view.id === 'go-inbox') {
       setSpecialView(null);
       setActiveSectionId('primary');
     } else {
@@ -373,10 +378,11 @@ export function SplitInbox() {
     return !!previewEmail && selectedEmailRef.current?.threadId !== previewEmail.threadId;
   }
 
-  const archiveSelected = useCallback(() => {
+  /** Take the open or selected email out of the list, then go where the user's setting says. */
+  const removeSelected = useCallback((event: 'cleave:archive' | 'cleave:remove', extra?: { kind: 'trash' | 'spam' }) => {
     // The open email isn't the selected row, so there is no "next" to move to
     if (isPreviewOutsideList()) {
-      dispatchToSection('cleave:archive');
+      dispatchToSection(event, extra);
       setPreviewEmail(null);
       previewMessagesRef.current = [];
       return;
@@ -387,7 +393,7 @@ export function SplitInbox() {
     const prevCount = emailCounts[activeSectionId] ?? 0;
     const secIdx = activeSectionIndex;
 
-    dispatchToSection('cleave:archive');
+    dispatchToSection(event, extra);
     if (specialView) {
       setSpecialViewEmailIndex((i) => Math.min(i, Math.max(0, specialViewEmailCount - 2)));
     } else {
@@ -397,7 +403,12 @@ export function SplitInbox() {
       });
     }
 
-    if (!wasPreviewOpen || specialView) return;
+    if (!wasPreviewOpen) return;
+    if (specialView) {
+      // Archiving there only toggles a label, so the email can stay open
+      if (event === 'cleave:remove') setPreviewEmail(null);
+      return;
+    }
     const remaining = prevCount - 1;
     const noNext = prefs.afterDone === 'next' && prevIdx >= prevCount - 1;
     const noPrev = prefs.afterDone === 'previous' && prevIdx <= 0;
@@ -419,6 +430,28 @@ export function SplitInbox() {
     }, 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sections, activeSectionId, activeSectionIndex, emailCounts, specialView, specialViewEmailCount, previewEmail, currentEmailIndex, prefs.afterDone]);
+
+  const archiveSelected = useCallback(() => removeSelected('cleave:archive'), [removeSelected]);
+
+  function discardSelected(kind: 'trash' | 'spam') {
+    // Both act on the whole thread, so on a draft reply they would take the conversation too
+    if (!previewEmail && specialView?.gmailLabel === 'DRAFT') { toast(`${kind} doesn't work in Drafts`); return; }
+    const labels = (previewEmail ?? selectedEmailRef.current)?.labelIds ?? [];
+    if (labels.includes(kind.toUpperCase())) { toast(`already in ${kind}`); return; }
+    removeSelected('cleave:remove', { kind });
+  }
+
+  const trashSelected = () => discardSelected('trash');
+  const reportSpamSelected = () => discardSelected('spam');
+
+  function muteSelected() {
+    dispatchToSection('cleave:remove', { kind: 'mute' });
+  }
+
+  function reply(replyAll: boolean) {
+    if (previewEmail) setComposeState({ mode: 'reply', email: previewEmail, replyAll });
+    else dispatchToSection('cleave:reply', { replyAll });
+  }
 
   const openSelected = useCallback(() => {
     window.dispatchEvent(new CustomEvent('cleave:open', {
@@ -442,6 +475,35 @@ export function SplitInbox() {
     );
   }, [previewThreadId]);
 
+  // Undo brings a discarded message back, with the email it belongs to
+  useEffect(() => {
+    const onCompose = (e: Event) => {
+      const state = (e as CustomEvent<ComposeState>).detail;
+      if (!isStandalone(state) && state.email) setPreviewEmail((cur) => cur && state.email!);
+      setComposeState(state);
+    };
+    window.addEventListener('cleave:compose', onCompose);
+    return () => window.removeEventListener('cleave:compose', onCompose);
+  }, []);
+
+  useEffect(() => {
+    activeTabRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [activeSectionId, specialView]);
+
+  // A clicked button keeps focus, and would then take Enter and Space away from
+  // the shortcuts. Hand focus back to its panel. Keyboard clicks have detail 0.
+  useEffect(() => {
+    const releaseFocus = (e: MouseEvent) => {
+      const focused = document.activeElement;
+      if (e.detail === 0 || !(focused instanceof HTMLElement) || !focused.matches('button, a')) return;
+      const panel = focused.closest<HTMLElement>('[tabindex="-1"]');
+      if (panel) panel.focus({ preventScroll: true });
+      else focused.blur();
+    };
+    window.addEventListener('click', releaseFocus);
+    return () => window.removeEventListener('click', releaseFocus);
+  }, []);
+
   // Global keyboard handler
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -451,6 +513,9 @@ export function SplitInbox() {
         e.target instanceof HTMLSelectElement ||
         (e.target instanceof HTMLElement && e.target.isContentEditable)
       ) return;
+      // A focused button or link handles these keys itself
+      const isOnControl = e.target instanceof HTMLElement && !!e.target.closest('button, a');
+      if (isOnControl && (e.key === 'Enter' || e.key === ' ' || e.key === 'Tab')) return;
       if (senderScopeModal || sectionPickerModal || nameInputModal || linkPickerLinks) return;
 
       // Nothing behind an open window may react to keys
@@ -491,7 +556,7 @@ export function SplitInbox() {
         const view = GO_TO_VIEWS.find((v) => v.key === e.key.toLowerCase());
         if (view) {
           e.preventDefault();
-          goToView(view.id);
+          goToView(view);
           return;
         }
         // unrecognised second key — fall through to normal handling
@@ -511,57 +576,50 @@ export function SplitInbox() {
       }
 
       switch (e.key) {
-        case 'ArrowDown': {
-          e.preventDefault();
-          // Arrow keys navigate within a thread and stop at boundaries
-          if (previewEmail) {
-            const emailRef = fullscreenRef.current;
-            if (emailRef && emailRef.messageCount > 1) {
-              emailRef.navigateDown();
-              break;
-            }
-          }
-          moveSelection(1);
-          break;
-        }
+        case 'ArrowDown':
         case 'ArrowUp': {
           e.preventDefault();
-          // Arrow keys navigate within a thread and stop at boundaries
-          if (previewEmail) {
-            const emailRef = fullscreenRef.current;
-            if (emailRef && emailRef.messageCount > 1) {
-              emailRef.navigateUp();
-              break;
-            }
-          }
-          moveSelection(-1);
+          const direction = e.key === 'ArrowDown' ? 1 : -1;
+          if (previewEmail) fullscreenRef.current?.arrow(direction);
+          else moveSelection(direction);
           break;
         }
+        case 'PageDown':
+        case 'PageUp':
+          if (!previewEmail) break;
+          e.preventDefault();
+          fullscreenRef.current?.scrollPage(e.key === 'PageDown' ? 1 : -1);
+          break;
         // J and K always move between threads
         case 'j': e.preventDefault(); moveSelection(1); break;
         case 'k': e.preventDefault(); moveSelection(-1); break;
         case ' ': {
           e.preventDefault();
-          const spaceRef = fullscreenRef.current;
-          if (previewEmail && spaceRef) {
-            spaceRef.toggleActive();
-          } else {
-            openSelected();
-          }
+          const openEmail = fullscreenRef.current;
+          if (!previewEmail || !openEmail) openSelected();
+          else if (openEmail.messageCount > 1) openEmail.toggleActive();
+          else openEmail.scrollPage(e.shiftKey ? -1 : 1);
           break;
         }
-        case 'Tab': e.preventDefault(); e.shiftKey ? moveSectionPrev() : moveSectionNext(); break;
+        case 'Tab':
+          // In an open email Tab moves through its buttons
+          if (previewEmail) break;
+          e.preventDefault(); e.shiftKey ? moveSectionPrev() : moveSectionNext(); break;
         case 'e': e.preventDefault(); archiveSelected(); break;
+        case '#': e.preventDefault(); trashSelected(); break;
+        case '!': e.preventDefault(); reportSpamSelected(); break;
         case 'A': e.preventDefault(); dispatchToSection('cleave:archive-all'); break;
         case 'o': e.preventDefault(); openSelected(); break;
-        case 'Enter': e.preventDefault(); previewEmail ? setComposeState({ mode: 'reply', email: previewEmail }) : openSelected(); break;
+        case 'Enter': e.preventDefault(); previewEmail ? reply(false) : openSelected(); break;
         case 'n': e.preventDefault(); moveSelection(1, true); break;
-        case 'r': e.preventDefault(); previewEmail ? setComposeState({ mode: 'reply', email: previewEmail }) : dispatchToSection('cleave:reply'); break;
+        case 'r':
+        // Caps lock alone must not turn a reply into a reply all
+        case 'R': e.preventDefault(); reply(e.shiftKey); break;
         case 'f': e.preventDefault(); previewEmail ? setComposeState({ mode: 'forward', email: previewEmail }) : dispatchToSection('cleave:forward'); break;
         case 'u': e.preventDefault(); toggleReadSelected(); break;
         case 's': e.preventDefault(); starSelected(); break;
         case 'i': e.preventDefault(); dispatchToSection('cleave:important'); break;
-        case 'm': e.preventDefault(); dispatchToSection('cleave:mute'); break;
+        case 'm': e.preventDefault(); muteSelected(); break;
         case 'h': e.preventDefault(); setShowSnooze(true); break;
         case 'c': e.preventDefault(); setComposeState({ mode: 'new' }); break;
         case 'g':
@@ -780,14 +838,17 @@ export function SplitInbox() {
 
   const commands: Command[] = [
     { id: 'compose', label: 'Compose new email', shortcut: 'C', action: () => setComposeState({ mode: 'new' }) },
-    { id: 'reply', label: 'Reply', shortcut: 'R', action: () => previewEmail ? setComposeState({ mode: 'reply', email: previewEmail }) : dispatchToSection('cleave:reply') },
+    { id: 'reply', label: 'Reply', shortcut: 'R', action: () => reply(false) },
+    { id: 'reply-all', label: 'Reply all', shortcut: 'Shift+R', action: () => reply(true) },
     { id: 'forward', label: 'Forward', shortcut: 'F', action: () => previewEmail ? setComposeState({ mode: 'forward', email: previewEmail }) : dispatchToSection('cleave:forward') },
     { id: 'archive', label: archiveLabel === 'archive' ? 'Archive' : 'Unarchive', shortcut: 'E', action: archiveSelected },
+    { id: 'trash', label: 'Move to trash', shortcut: '#', action: trashSelected },
+    { id: 'spam', label: 'Report spam', shortcut: '!', action: reportSpamSelected },
     { id: 'archive-all', label: 'Archive all in section', shortcut: 'Shift+A', action: () => dispatchToSection('cleave:archive-all') },
     { id: 'star', label: 'Star / Unstar', shortcut: 'S', action: () => starSelected() },
     { id: 'read', label: 'Mark read / unread', shortcut: 'U', action: toggleReadSelected },
     { id: 'important', label: 'Mark important', shortcut: 'I', action: () => dispatchToSection('cleave:important') },
-    { id: 'mute', label: 'Mute thread', shortcut: 'M', action: () => dispatchToSection('cleave:mute') },
+    { id: 'mute', label: 'Mute thread', shortcut: 'M', action: muteSelected },
     { id: 'snooze', label: 'Snooze', shortcut: 'H', action: () => setShowSnooze(true) },
     { id: 'search', label: 'Search mail', shortcut: '/', action: () => setShowSearch(true) },
     { id: 'refresh', label: 'Refresh', action: refreshActive },
@@ -803,7 +864,7 @@ export function SplitInbox() {
       id: v.id,
       label: `Go to ${v.name}`,
       shortcut: `G ${v.key.toUpperCase()}`,
-      action: () => goToView(v.id),
+      action: () => goToView(v),
     })),
     ...sections
       .filter((s) => s.gmailLabel !== null)
@@ -860,21 +921,21 @@ export function SplitInbox() {
     <div className="h-full flex flex-col" style={{ background: 'var(--bg-base)' }}>
       {/* Top bar with tab navigation — editorial masthead */}
       <div
-        className="flex items-end justify-between flex-shrink-0"
+        className="flex items-end justify-between flex-shrink-0 gap-1 md:gap-5 pt-4 pb-2.5 px-2 md:px-6"
         style={{
           borderBottom: '1px solid var(--border-subtle)',
-          padding: '16px 24px 10px',
-          gap: '20px',
           background: 'var(--bg-base)',
         }}
       >
         {/* Left: logo + tabs */}
-        <div className="flex items-end min-w-0 flex-1" style={{ gap: '20px' }}>
+        <div className="flex items-end min-w-0 flex-1 md:gap-5">
           <div className="flex items-end gap-3 flex-shrink-0" style={{ paddingBottom: '2px' }}>
             <button
               onClick={() => setShowSidebar(true)}
+              className="icon-btn"
               style={{ color: 'var(--text-muted)' }}
               title="Menu"
+              aria-label="Menu"
             >
               <Menu size={16} />
             </button>
@@ -898,7 +959,7 @@ export function SplitInbox() {
             style={{ gap: '0', overflowX: 'auto', overflowY: 'hidden' }}
           >
             {sections.map((section, i) => {
-              const isTab = activeSectionIndex === i;
+              const isTab = activeSectionIndex === i && !specialView;
               const unread = unreadCounts[section.id] ?? 0;
               const hasMore = hasMoreFlags[section.id] ?? false;
               const isDraggable = i > 0;
@@ -907,7 +968,9 @@ export function SplitInbox() {
               return (
                 <button
                   key={section.id}
-                  onClick={() => { setActiveSectionId(section.id); setPreviewEmail(null); }}
+                  ref={isTab ? activeTabRef : null}
+                  onClick={() => goToSection(section.id)}
+                  aria-current={isTab ? 'page' : undefined}
                   draggable={isDraggable}
                   onDragStart={isDraggable ? (e) => {
                     e.dataTransfer.setData('text/plain', section.id);
@@ -933,7 +996,6 @@ export function SplitInbox() {
                   } : undefined}
                   className="relative flex items-baseline flex-shrink-0 whitespace-nowrap"
                   style={{
-                    outline: 'none',
                     opacity: isDragging ? 0.4 : 1,
                     padding: '0 14px',
                     gap: '6px',
@@ -972,34 +1034,42 @@ export function SplitInbox() {
         </div>
 
         {/* Right: user + settings + sign out */}
-        <div className="flex items-center gap-4 flex-shrink-0" style={{ paddingBottom: '3px' }}>
+        <div className="flex items-center md:gap-4 flex-shrink-0" style={{ paddingBottom: '3px' }}>
           <button
             onClick={refreshActive}
+            className="icon-btn"
             style={{ color: 'var(--text-muted)' }}
             title="Refresh"
+            aria-label="Refresh"
           >
             <RefreshCw size={14} className={refreshing ? 'animate-spin' : undefined} />
           </button>
           <button
             onClick={() => setShowSearch(true)}
+            className="icon-btn"
             style={{ color: 'var(--text-muted)' }}
             title="Search (/)"
+            aria-label="Search"
           >
             <Search size={14} />
           </button>
           <button
             onClick={() => router.push('/settings')}
+            className="hidden md:inline-flex"
             style={{ color: 'var(--text-muted)' }}
             title="Settings (,)"
+            aria-label="Settings"
           >
             <Settings size={14} />
           </button>
           <a
-            href="https://github.com/myerekapan/cleave/issues/new"
+            href={FEEDBACK_URL}
             target="_blank"
             rel="noopener noreferrer"
-            style={{ color: 'var(--text-muted)', display: 'inline-flex' }}
+            className="hidden md:inline-flex"
+            style={{ color: 'var(--text-muted)' }}
             title="Report a bug or send feedback"
+            aria-label="Report a bug or send feedback"
           >
             <Bug size={14} />
           </a>
@@ -1007,11 +1077,33 @@ export function SplitInbox() {
         </div>
       </div>
 
+      {showCalendarPrompt && !previewEmail && !composeState && (
+        <div
+          className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 md:px-6 py-2 flex-shrink-0"
+          style={{ background: 'var(--bg-surface)', borderBottom: '1px solid var(--border-subtle)', fontSize: '12px', color: 'var(--text-secondary)' }}
+        >
+          <span>Put calendar invites in their own section? This adds a Gmail filter that moves them out of your inbox.</span>
+          <span className="flex gap-2">
+            {[{ label: 'yes', create: true }, { label: 'no', create: false }].map(({ label, create }) => (
+              <button
+                key={label}
+                onClick={() => answerCalendarPrompt(create)}
+                className="px-4 py-2.5 md:px-3 md:py-1"
+                style={{ border: '1px solid var(--border-default)', borderRadius: '4px', background: 'var(--bg-base)', color: 'var(--text-primary)' }}
+              >
+                {label}
+              </button>
+            ))}
+          </span>
+        </div>
+      )}
+
       {/* Single active section — all mounted to preserve loaded emails */}
       <div className="flex-1 min-h-0 relative">
         {sections.map((section, i) => (
           <div
             key={`${activeEmail ?? 'none'}:${section.id}`}
+            inert={!!specialView || !!previewEmail}
             style={{ display: activeSectionIndex === i ? 'flex' : 'none', flexDirection: 'column', height: '100%' }}
           >
             <InboxSection
@@ -1043,7 +1135,7 @@ export function SplitInbox() {
 
         {/* Special view (Sent, Starred, Spam, etc.) */}
         {specialView && (
-          <div className="absolute inset-0 flex flex-col z-30" key={`${activeEmail ?? 'none'}:special:${specialView.id}`} style={{ background: 'var(--bg-base)' }}>
+          <div className="absolute inset-0 flex flex-col z-30" key={`${activeEmail ?? 'none'}:special:${specialView.id}`} inert={!!previewEmail} style={{ background: 'var(--bg-base)' }}>
             <InboxSection
               section={specialView}
               sectionIndex={-1}
@@ -1074,7 +1166,9 @@ export function SplitInbox() {
             composeState={composeState && !isStandalone(composeState) && composeState.email?.threadId === previewEmail.threadId ? composeState : null}
             onClose={() => { setPreviewEmail(null); previewMessagesRef.current = []; }}
             onArchive={archiveSelected}
-            onReply={() => setComposeState({ mode: 'reply', email: previewEmail })}
+            onReply={() => reply(false)}
+            onReplyAll={() => reply(true)}
+            onTrash={trashSelected}
             onForward={() => setComposeState({ mode: 'forward', email: previewEmail })}
             onStar={starSelected}
             onMessagesLoaded={(msgs) => {
@@ -1114,8 +1208,10 @@ export function SplitInbox() {
               onSnooze={() => setShowSnooze(true)}
               onArchive={archiveSelected}
               onMoveToSection={() => addSenderToSection()}
-              onReply={() => setComposeState({ mode: 'reply', email: previewEmail, replyAll: false })}
-              onReplyAll={() => setComposeState({ mode: 'reply', email: previewEmail, replyAll: true })}
+              onReply={() => reply(false)}
+              onReplyAll={() => reply(true)}
+              onTrash={trashSelected}
+              onReportSpam={reportSpamSelected}
               onForward={() => setComposeState({ mode: 'forward', email: previewEmail })}
             />
           </div>
@@ -1136,14 +1232,9 @@ export function SplitInbox() {
           sections={sections}
           activeSectionId={activeSectionId}
           specialViewId={specialView?.id ?? null}
-          onNavigateFolder={(folder) => {
-            goToView(folder.id);
-          }}
-          onNavigateSection={(sectionId) => {
-            setSpecialView(null);
-            setPreviewEmail(null);
-            setActiveSectionId(sectionId);
-          }}
+          onNavigateFolder={goToView}
+          onNavigateSection={goToSection}
+          onOpenSettings={() => router.push('/settings')}
           onClose={() => setShowSidebar(false)}
         />
       )}
@@ -1163,7 +1254,7 @@ export function SplitInbox() {
       {/* Compose pane — floating only for new compose or when no email view is open */}
       {composeState && (isStandalone(composeState) || !previewEmail) && (
         <ComposePane
-          key={`${composeState.mode}:${composeState.email?.threadId ?? ''}:${composeState.replyAll ?? true}`}
+          key={composeKey(composeState)}
           {...composeState}
           userEmail={activeEmail ?? user?.email ?? undefined}
           onClose={() => setComposeState(null)}
@@ -1300,6 +1391,9 @@ export function SplitInbox() {
           onClick={() => setShowHelp(false)}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Keyboard shortcuts"
             className="p-8 w-80 overflow-y-auto"
             style={{ maxHeight: '90vh', background: 'var(--bg-surface)', border: '1px solid var(--border-default)' }}
             onClick={(e) => e.stopPropagation()}
@@ -1313,12 +1407,16 @@ export function SplitInbox() {
                 ['Tab / ⇧Tab', 'cycle sections fwd / back'],
                 ['↵ / O', 'open email'],
                 ['N', 'open next email'],
+                ['↑ / ↓', 'scroll email, step through thread'],
                 ['E', 'archive'],
+                ['#', 'move to trash'],
+                ['!', 'report spam'],
                 ['Shift+A', 'archive all in section'],
                 ['S', 'star / unstar'],
                 ['I', 'mark important'],
                 ['U', 'mark read / unread'],
                 ['R', 'reply (↵ in an open email)'],
+                ['⇧R', 'reply all'],
                 ['Z', 'undo'],
                 ['F', 'forward'],
                 ['M', 'mute thread'],

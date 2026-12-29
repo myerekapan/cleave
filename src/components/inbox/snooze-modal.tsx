@@ -72,6 +72,9 @@ export function SnoozeModal({ onSelect, onClose }: SnoozeModalProps) {
     >
       <div
         ref={containerRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Snooze"
         tabIndex={-1}
         className="w-80 outline-none"
         style={{
@@ -91,11 +94,12 @@ export function SnoozeModal({ onSelect, onClose }: SnoozeModalProps) {
         </div>
 
         {/* Input */}
-        <div className="px-4 py-3" style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+        <div className="field-row px-4 py-3" style={{ borderBottom: '1px solid var(--border-subtle)' }}>
           <div className="flex items-center justify-between gap-2">
             <input
               ref={inputRef}
               type="text"
+              aria-label="Snooze until"
               value={input}
               onChange={(e) => { setInput(e.target.value); setSelectedIndex(0); }}
               placeholder="Try: 8 am, 3 days, aug 7"
@@ -112,7 +116,7 @@ export function SnoozeModal({ onSelect, onClose }: SnoozeModalProps) {
               </span>
             )}
             {input && !parsedDate && (
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-error, #e55)', flexShrink: 0 }}>
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-error)', flexShrink: 0 }}>
                 invalid
               </span>
             )}
@@ -130,7 +134,7 @@ export function SnoozeModal({ onSelect, onClose }: SnoozeModalProps) {
                 borderLeft: !input && i === selectedIndex ? '2px solid var(--selected-border)' : '2px solid transparent',
                 fontFamily: 'var(--font-mono)',
               }}
-              onMouseEnter={() => { if (!input) setSelectedIndex(i); }}
+              onMouseMove={() => { if (!input) setSelectedIndex(i); }}
               onClick={() => submit(opt)}
             >
               <span style={{ fontSize: '13px', color: 'var(--text-primary)' }}>{opt.label}</span>

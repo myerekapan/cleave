@@ -98,13 +98,17 @@ Then set the env vars in the Vercel dashboard and update the OAuth redirect URIs
 | Key | Action |
 |-----|--------|
 | `J` / `K` | Next / previous email |
-| `Tab` / `Shift+Tab` | Next / previous section |
+| `Tab` / `Shift+Tab` | Next / previous section (in an open email: next / previous button) |
+| `↑` / `↓` | Scroll an open email, then step through its thread |
 | `Enter` / `O` | Open email |
 | `N` | Open next email |
 | `E` | Archive |
+| `#` | Move to trash |
+| `!` | Report spam |
 | `Shift+A` | Archive all in section |
 | `S` | Star |
-| `R` | Reply (`Enter` also works in an open email) |
+| `R` | Reply to the sender (`Enter` also works in an open email) |
+| `Shift+R` | Reply all |
 | `F` | Forward |
 | `M` | Mute thread |
 | `H` | Snooze |

@@ -12,6 +12,7 @@
   --text-secondary: #4a463b;
   --text-muted: #645f54;
   --text-accent: #2a2520;
+  --text-error: #a3301a;
   --accent-line: #d9d4c6;
   --accent-bright: #b5371f;
   --unread-dot: #b5371f;
@@ -25,6 +26,33 @@
 
 * {
   box-sizing: border-box;
+}
+
+button:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: -2px;
+}
+
+/* Text fields have no border of their own, so the row they sit in shows the focus */
+.field-row:focus-within {
+  box-shadow: inset 2px 0 0 var(--accent-bright);
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* A finger-sized target. The negative margin keeps the row at its normal height. */
+@media (max-width: 767px) {
+  .icon-btn {
+    width: 40px;
+    height: 40px;
+    margin-block: -13px;
+  }
 }
 
 [draggable="true"] {

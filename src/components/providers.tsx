@@ -231,6 +231,8 @@ export function Providers({ children }: { children: React.ReactNode }) {
       {children}
       <Toaster
         position="bottom-right"
+        // Clears the compose button and the email action bar
+        mobileOffset={{ bottom: 88 }}
         theme="light"
         toastOptions={{
           style: {

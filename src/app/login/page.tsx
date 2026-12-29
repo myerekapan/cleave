@@ -98,7 +98,7 @@ function LoginContent() {
         {error && (
           <p
             className="text-xs text-center"
-            style={{ color: '#ef4444', fontFamily: 'var(--font-mono)' }}
+            style={{ color: 'var(--text-error)', fontFamily: 'var(--font-mono)' }}
           >
             {error}
           </p>

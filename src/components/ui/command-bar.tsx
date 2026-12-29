@@ -7,6 +7,7 @@ interface Key {
 
 const KEYS: Key[] = [
   { keys: ['E'], label: 'archive' },
+  { keys: ['#'], label: 'trash' },
   { keys: ['Z'], label: 'undo' },
   { keys: ['J', 'K'], label: 'nav' },
   { keys: ['Tab'], label: 'sections' },

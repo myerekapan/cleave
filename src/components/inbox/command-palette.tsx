@@ -64,6 +64,9 @@ export function CommandPalette({ commands, onClose }: CommandPaletteProps) {
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Commands"
         className="w-full max-w-md flex flex-col"
         style={{
           background: 'var(--bg-surface)',
@@ -77,7 +80,7 @@ export function CommandPalette({ commands, onClose }: CommandPaletteProps) {
       >
         {/* Input */}
         <div
-          className="flex items-center gap-3 px-4"
+          className="field-row flex items-center gap-3 px-4"
           style={{ borderBottom: '1px solid var(--border-subtle)' }}
         >
           <input
@@ -86,6 +89,7 @@ export function CommandPalette({ commands, onClose }: CommandPaletteProps) {
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder="Type a command..."
+            aria-label="Type a command"
             className="flex-1 py-3 outline-none bg-transparent"
             style={{
               fontSize: '14px',
