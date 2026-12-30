@@ -36,6 +36,9 @@ export function TextInputModal({ title, defaultValue = '', placeholder, onConfir
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
         className="w-72 outline-none"
         style={{
           background: 'var(--bg-surface)',
@@ -49,10 +52,11 @@ export function TextInputModal({ title, defaultValue = '', placeholder, onConfir
             {title}
           </p>
         </div>
-        <div className="px-4 py-3">
+        <div className="field-row px-4 py-3">
           <input
             ref={inputRef}
             type="text"
+            aria-label={title}
             defaultValue={defaultValue}
             placeholder={placeholder}
             onKeyDown={handleKeyDown}

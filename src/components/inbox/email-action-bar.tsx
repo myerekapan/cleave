@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Mail, Star, Clock, Check, FolderInput, ChevronUp, Reply, ReplyAll, Forward, Undo2 } from 'lucide-react';
+import { Mail, Star, Clock, Check, FolderInput, ChevronUp, Reply, ReplyAll, Forward, OctagonAlert, Trash2, Undo2 } from 'lucide-react';
 
 interface EmailActionBarProps {
   isStarred?: boolean;
@@ -14,6 +14,8 @@ interface EmailActionBarProps {
   onReply?: () => void;
   onReplyAll?: () => void;
   onForward?: () => void;
+  onTrash?: () => void;
+  onReportSpam?: () => void;
 }
 
 interface IconButtonProps {
@@ -30,8 +32,8 @@ function IconButton({ onClick, title, active, children }: IconButtonProps) {
       title={title}
       aria-label={title}
       style={{
-        width: '36px',
-        height: '36px',
+        width: '40px',
+        height: '40px',
         borderRadius: '50%',
         border: '1px solid var(--border-default)',
         background: active ? 'var(--bg-elevated)' : 'var(--bg-base)',
@@ -60,6 +62,8 @@ export function EmailActionBar({
   onReply,
   onReplyAll,
   onForward,
+  onTrash,
+  onReportSpam,
 }: EmailActionBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -88,11 +92,13 @@ export function EmailActionBar({
     { label: 'Reply', icon: <Reply size={15} />, onClick: onReply },
     { label: 'Reply All', icon: <ReplyAll size={15} />, onClick: onReplyAll },
     { label: 'Forward', icon: <Forward size={15} />, onClick: onForward },
+    { label: 'Move to trash', icon: <Trash2 size={15} />, onClick: onTrash },
+    { label: 'Report spam', icon: <OctagonAlert size={15} />, onClick: onReportSpam },
   ];
 
   return (
     <div
-      className="flex items-center gap-2 px-3 py-2 flex-shrink-0"
+      className="flex items-center gap-1.5 px-3 py-2 flex-shrink-0"
       style={{
         borderTop: '1px solid var(--border-subtle)',
         background: 'var(--bg-base)',
@@ -117,13 +123,13 @@ export function EmailActionBar({
       <div ref={wrapperRef} className="flex-1 flex items-center relative" style={{ minWidth: 0 }}>
         <button
           onClick={onReplyAll}
-          title="Reply All (Enter)"
+          title="Reply All"
           style={{
             flex: 1,
             minWidth: 0,
-            height: '36px',
+            height: '40px',
             paddingLeft: '16px',
-            paddingRight: '36px',
+            paddingRight: '40px',
             borderRadius: '999px',
             border: '1px solid var(--border-default)',
             background: 'var(--bg-elevated)',
@@ -139,16 +145,17 @@ export function EmailActionBar({
         </button>
         <button
           onClick={() => setMenuOpen((v) => !v)}
-          title="Reply options"
+          title="More actions"
+          aria-label="More actions"
           aria-haspopup="menu"
           aria-expanded={menuOpen}
           style={{
             position: 'absolute',
-            right: '4px',
+            right: 0,
             top: '50%',
             transform: 'translateY(-50%)',
-            width: '28px',
-            height: '28px',
+            width: '40px',
+            height: '40px',
             borderRadius: '50%',
             border: 'none',
             background: 'transparent',

@@ -118,7 +118,8 @@ export function EmailRow({ email, isSelected, sectionLabelIds, onClick, onHover,
         onTouchMove={onTouchMove}
         onTouchEnd={onTouchEnd}
         onTouchCancel={onTouchCancel}
-        onMouseEnter={onHover}
+        // Move, not enter: scrolling a row under a still mouse must not select it
+        onMouseMove={isSelected ? undefined : onHover}
         className="w-full text-left relative flex flex-wrap md:flex-nowrap items-baseline gap-x-3 md:gap-x-[14px] gap-y-1.5 md:gap-y-0 px-4 md:px-6 py-3 md:py-[9px]"
         style={{
           fontSize: '12.5px',

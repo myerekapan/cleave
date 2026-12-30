@@ -1,16 +1,32 @@
 'use client';
 
-import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { ParsedEmail, Attachment } from '@/types/gmail';
 import { getThreadMessages, getAttachment, ThreadMessage } from '@/lib/gmail';
 import { getAccessToken } from '@/lib/gmail-token';
 import { parseRecipientHeader } from '@/lib/recipients';
 import { formatRelativeDate } from '@/lib/date-utils';
-import { Paperclip, Download, ArrowLeft, Star, ChevronDown, Calendar, MapPin, Reply, Forward, Archive, ArchiveRestore } from 'lucide-react';
-import { ComposePane, ComposeState } from './compose-pane';
+import { Paperclip, Download, ArrowLeft, Star, ChevronDown, Calendar, MapPin, Reply, ReplyAll, Forward, Archive, ArchiveRestore, Trash2 } from 'lucide-react';
+import { ComposePane, ComposeState, composeKey } from './compose-pane';
 import { ParsedEvent, RsvpStatus, parseIcsFromBase64url, formatEventDate } from '@/lib/ics';
 import { CalendarEventRef, findCalendarEvent, createCalendarEvent, updateCalendarRsvp, getMyResponseStatus } from '@/lib/calendar';
 import { toast } from 'sonner';
+
+const ARROW_SCROLL_PX = 80;
+const PREVIEW_LENGTH = 100;
+
+/** One line for a collapsed message. Many emails have only an HTML part. */
+function previewText({ text, html }: ThreadMessage['body']): string {
+  const plain = text?.trim() || (html ? htmlToText(html) : '');
+  return plain.replace(/\s+/g, ' ').trim().slice(0, PREVIEW_LENGTH);
+}
+
+function htmlToText(html: string): string {
+  // The space keeps words in neighbouring blocks apart
+  const doc = new DOMParser().parseFromString(html.replace(/</g, ' <'), 'text/html');
+  doc.querySelectorAll('style, script, title').forEach((el) => el.remove());
+  return doc.body.textContent ?? '';
+}
 
 function HeaderActionButton({
   icon,
@@ -60,8 +76,9 @@ function HeaderActionButton({
 }
 
 export interface FullscreenEmailHandle {
-  navigateUp: () => boolean;
-  navigateDown: () => boolean;
+  /** Scroll the current message, or step to the next one once its end is on screen. */
+  arrow: (direction: 1 | -1) => void;
+  scrollPage: (direction: 1 | -1) => void;
   toggleActive: () => void;
   messageCount: number;
 }
@@ -74,6 +91,8 @@ interface FullscreenEmailProps {
   onClose: () => void;
   onArchive?: () => void;
   onReply?: () => void;
+  onReplyAll?: () => void;
+  onTrash?: () => void;
   onForward?: () => void;
   onStar?: () => void;
   onMessagesLoaded?: (messages: ThreadMessage[]) => void;
@@ -81,11 +100,12 @@ interface FullscreenEmailProps {
 }
 
 export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmailProps>(function FullscreenEmail(
-  { email, userEmail, archiveLabel, composeState, onClose, onArchive, onReply, onForward, onStar, onMessagesLoaded, onComposeClose },
+  { email, userEmail, archiveLabel, composeState, onClose, onArchive, onReply, onReplyAll, onTrash, onForward, onStar, onMessagesLoaded, onComposeClose },
   ref
 ) {
   const [messages, setMessages] = useState<ThreadMessage[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set());
   const [activeIndex, setActiveIndex] = useState(-1);
   const [expandedHeaders, setExpandedHeaders] = useState<Set<string>>(new Set());
@@ -99,15 +119,23 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
   const messageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
 
   useImperativeHandle(ref, () => ({
-    navigateUp: () => {
-      if (activeIndex <= 0) return false;
-      setActiveIndex((i) => i - 1);
-      return true;
+    arrow: (direction) => {
+      const box = scrollRef.current;
+      if (!box) return;
+      const view = box.getBoundingClientRect();
+      const message = messageRefs.current.get(activeIndex)?.getBoundingClientRect();
+      const hasMoreToRead = !message
+        || (direction > 0 ? message.bottom > view.bottom + 1 : message.top < view.top - 1);
+      const nextIndex = activeIndex + direction;
+      if (hasMoreToRead || nextIndex < 0 || nextIndex >= messages.length) {
+        box.scrollBy({ top: direction * ARROW_SCROLL_PX });
+        return;
+      }
+      setActiveIndex(nextIndex);
     },
-    navigateDown: () => {
-      if (activeIndex >= messages.length - 1) return false;
-      setActiveIndex((i) => i + 1);
-      return true;
+    scrollPage: (direction) => {
+      const box = scrollRef.current;
+      box?.scrollBy({ top: direction * box.clientHeight * 0.9, behavior: 'smooth' });
     },
     toggleActive: () => {
       const msg = messages[activeIndex];
@@ -116,6 +144,8 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
     messageCount: messages.length,
   }), [activeIndex, messages]);
 
+  const previews = useMemo(() => new Map(messages.map((m) => [m.id, previewText(m.body)])), [messages]);
+
   function loadMessages(resetState = true) {
     // Only the newest load may touch the screen. A slow answer for the previous
     // email must not land under this one.
@@ -123,6 +153,7 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
     const isStale = () => loadId !== loadIdRef.current;
     if (resetState) {
       setLoading(true);
+      setLoadFailed(false);
       setMessages([]);
       setCollapsedIds(new Set());
       setActiveIndex(-1);
@@ -134,13 +165,16 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
     const token = getAccessToken();
     if (!token) {
       setLoading(false);
+      if (resetState) setLoadFailed(true);
       return;
     }
 
+    let shown = false;
     // Always fetch as thread after a send (message count may have changed)
     getThreadMessages(token, email.threadId)
       .then(async (msgs) => {
         if (isStale()) return;
+        shown = true;
         setMessages(msgs);
         setActiveIndex(msgs.length - 1);
         onMessagesLoaded?.(msgs);
@@ -173,7 +207,7 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
           break;
         }
       })
-      .catch(() => { if (resetState && !isStale()) setMessages([]); })
+      .catch(() => { if (resetState && !shown && !isStale()) setLoadFailed(true); })
       .finally(() => { if (!isStale()) setLoading(false); });
   }
 
@@ -199,34 +233,8 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
     });
   }
 
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-
-    function isEditable(el: Element | null): boolean {
-      if (!el || !(el instanceof HTMLElement)) return false;
-      if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true;
-      if (el.tagName === 'IFRAME' || el.tagName === 'PRE') return true;
-      if (el.isContentEditable) return true;
-      return false;
-    }
-
-    function recapture() {
-      const active = document.activeElement;
-      if (!active || active === container || !container?.contains(active)) return;
-      // Don't steal focus from editable elements (compose pane inputs, contentEditable body)
-      if (isEditable(active)) return;
-      container.focus();
-    }
-
-    document.addEventListener('focusin', recapture);
-    const interval = setInterval(recapture, 100);
-
-    return () => {
-      document.removeEventListener('focusin', recapture);
-      clearInterval(interval);
-    };
-  }, []);
+  // Start keyboard focus here, so Tab reaches this email's buttons and not the list behind it
+  useEffect(() => { containerRef.current?.focus({ preventScroll: true }); }, []);
 
   function formatDate(dateStr: string) {
     if (!dateStr) return '';
@@ -465,11 +473,16 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
 
       // Forward keyboard shortcuts to parent while letting Cmd+C work natively
       doc.addEventListener('keydown', (e) => {
-        if (e.metaKey || e.ctrlKey || e.altKey) return;
+        const isAppShortcut = (e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'o');
+        if ((e.metaKey || e.ctrlKey || e.altKey) && !isAppShortcut) return;
+        const isOnLink = !!(e.target as Element).closest?.('a');
+        if (e.key === 'Tab' || (e.key === 'Enter' && isOnLink)) return;
         window.dispatchEvent(new KeyboardEvent('keydown', {
           key: e.key,
           code: e.code,
           shiftKey: e.shiftKey,
+          metaKey: e.metaKey,
+          ctrlKey: e.ctrlKey,
           bubbles: true,
         }));
         e.preventDefault();
@@ -483,7 +496,7 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
           body{font-family:"IBM Plex Sans",system-ui,sans-serif;font-size:14px;color:#16150f;background:#f6f3ec;padding:24px;margin:0;line-height:1.7}
           a{color:#b5371f}img{max-width:100%;height:auto}
           table{border-collapse:collapse;max-width:100%}
-          blockquote{margin:0 0 0 0.8em;padding-left:1em;border-left:2px solid #d9d4c6;color:#7a766a;font-style:italic}
+          blockquote{margin:0 0 0 0.8em;padding-left:1em;border-left:2px solid #d9d4c6;color:#645f54;font-style:italic}
           pre{white-space:pre-wrap;overflow-x:auto}
         </style></head><body>${msg.body.html}</body></html>`
       : null;
@@ -492,6 +505,7 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
       return (
         <iframe
           srcDoc={srcdoc}
+          title={`Message from ${msg.fromName}`}
           sandbox="allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-downloads"
           className="w-full"
           style={{ border: 'none', minHeight: '60px' }}
@@ -544,8 +558,10 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
           <div className="flex items-center gap-3">
             <button
               onClick={onClose}
+              className="icon-btn"
               style={{ color: 'var(--text-muted)', flexShrink: 0 }}
               title="Back (Esc)"
+              aria-label="Back"
             >
               <ArrowLeft size={14} />
             </button>
@@ -575,7 +591,9 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
             )}
             <button
               onClick={onStar}
+              className="icon-btn"
               title="Star (S)"
+              aria-label={email.isStarred ? 'Unstar' : 'Star'}
               style={{ flexShrink: 0, color: email.isStarred ? 'var(--accent-bright)' : 'var(--text-muted)' }}
             >
               <Star size={13} fill={email.isStarred ? 'currentColor' : 'none'} />
@@ -596,8 +614,16 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
               <HeaderActionButton
                 icon={<Reply size={12} />}
                 label="reply"
-                title="Reply (Enter)"
+                title="Reply (R)"
                 onClick={onReply}
+              />
+            )}
+            {onReplyAll && (
+              <HeaderActionButton
+                icon={<ReplyAll size={12} />}
+                label="reply all"
+                title="Reply all (Shift+R)"
+                onClick={onReplyAll}
               />
             )}
             {onForward && (
@@ -614,6 +640,14 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
                 label={archiveLabel ?? 'archive'}
                 title={archiveLabel === 'archive' ? 'Archive (E)' : 'Unarchive (E)'}
                 onClick={() => { onArchive(); if (archiveLabel === 'archive') onClose(); }}
+              />
+            )}
+            {onTrash && (
+              <HeaderActionButton
+                icon={<Trash2 size={12} />}
+                label="trash"
+                title="Move to trash (#)"
+                onClick={onTrash}
               />
             )}
           </div>
@@ -638,6 +672,15 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
                   }}
                 />
               ))}
+            </div>
+          ) : loadFailed ? (
+            <div className="px-6 py-10 text-center">
+              <p style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-error)' }}>
+                could not load this email
+              </p>
+              <button onClick={() => loadMessages()} className="mt-2 underline" style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)' }}>
+                retry
+              </button>
             </div>
           ) : messages.length === 0 ? (
             <div className="px-6 py-10 text-center">
@@ -747,7 +790,7 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
               </div>
               {composeState && onComposeClose && (
                 <ComposePane
-                  key={`${composeState.mode}:${composeState.replyAll ?? true}`}
+                  key={composeKey(composeState)}
                   {...composeState}
                   replyToIndex={0}
                   userEmail={userEmail}
@@ -851,7 +894,7 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
                             marginTop: '2px',
                             lineHeight: '1.3',
                           }}>
-                            {msg.body.text?.slice(0, 100) || 'no preview'}
+                            {previews.get(msg.id) || 'no preview'}
                           </p>
                         )}
                       </div>
@@ -919,7 +962,7 @@ export const FullscreenEmail = forwardRef<FullscreenEmailHandle, FullscreenEmail
                   </div>
                   {isActive && composeState && onComposeClose && (
                     <ComposePane
-                      key={`${composeState.mode}:${composeState.replyAll ?? true}`}
+                      key={composeKey(composeState)}
                       {...composeState}
                       replyToIndex={idx}
                       userEmail={userEmail}

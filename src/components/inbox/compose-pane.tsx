@@ -5,8 +5,9 @@ import { ParsedEmail, Attachment } from '@/types/gmail';
 import { sendMessage, getThreadDraft, updateDraft, sendDraft, type GmailDraft, getThreadMessages, getAttachmentBytes, type ThreadMessage } from '@/lib/gmail';
 import { getAccessToken } from '@/lib/gmail-token';
 import { parseRecipientHeader, type Recipient } from '@/lib/recipients';
-import { draftKey, getDraft, saveDraft, deleteDraft } from '@/lib/compose-drafts';
+import { draftKey, getDraft, saveDraft, deleteDraft, type ComposeDraft } from '@/lib/compose-drafts';
 import { sanitizeEmailHtml } from '@/lib/sanitize';
+import { offerUndo } from '@/lib/undo';
 import { getContactIndex, rankContacts, recordSentRecipients, type ContactEntry } from '@/lib/contacts';
 import { Minimize2, X, Send, Paperclip } from 'lucide-react';
 
@@ -25,8 +26,15 @@ export interface ComposeState {
   email?: ParsedEmail;
   /** Index into the thread messages array — reply to this specific message */
   replyToIndex?: number;
-  /** When mode === 'reply', include original To/Cc as Cc (default true). */
+  /** When mode === 'reply', include original To/Cc as Cc (default false). */
   replyAll?: boolean;
+  /** Set when undo reopens a discarded message, so the pane remounts with the restored draft. */
+  restoreId?: number;
+}
+
+/** React key for a pane: a different message or a restored draft needs a fresh one. */
+export function composeKey(state: ComposeState): string {
+  return [state.mode, state.email?.threadId ?? '', !!state.replyAll, state.restoreId ?? 0].join(':');
 }
 
 interface ComposePaneProps extends ComposeState {
@@ -134,6 +142,7 @@ function RecipientInput({
   onMoveRecipient,
   moveLabel,
   userEmail,
+  inputRef: givenInputRef,
 }: {
   label: string;
   recipients: Recipient[];
@@ -144,11 +153,13 @@ function RecipientInput({
   moveLabel?: string;
   /** User's own email, for reading the contact index */
   userEmail?: string;
+  inputRef?: React.RefObject<HTMLInputElement | null>;
 }) {
   const [inputValue, setInputValue] = useState('');
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const [dropdownOpen, setDropdownOpen] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const ownInputRef = useRef<HTMLInputElement>(null);
+  const inputRef = givenInputRef ?? ownInputRef;
 
   const selectedEmailSet = useMemo(
     () => new Set(recipients.map((r) => r.email.toLowerCase())),
@@ -234,7 +245,7 @@ function RecipientInput({
 
   return (
     <div
-      className="flex items-start gap-2 px-4 py-2 relative"
+      className="field-row flex items-start gap-2 px-4 py-2 relative"
       style={{ borderBottom: '1px solid var(--border-subtle)' }}
       onClick={() => inputRef.current?.focus()}
     >
@@ -275,6 +286,7 @@ function RecipientInput({
             {chipLabel(r)}
             <button
               onClick={(e) => { e.stopPropagation(); removeRecipient(i); }}
+              aria-label={`Remove ${r.email}`}
               style={{
                 background: 'none',
                 border: 'none',
@@ -298,6 +310,7 @@ function RecipientInput({
           onBlur={handleBlur}
           onFocus={() => { if (suggestions.length > 0) setDropdownOpen(true); }}
           placeholder={recipients.length === 0 ? 'recipient@example.com' : ''}
+          aria-label={label}
           autoComplete="off"
           autoCorrect="off"
           autoCapitalize="off"
@@ -382,7 +395,7 @@ function RecipientInput({
 
 /* ---------- ComposePane ---------- */
 
-export function ComposePane({ mode, email, userEmail, messages: preloadedMessages, replyToIndex, replyAll = true, inline, onClose, onSent }: ComposePaneProps) {
+export function ComposePane({ mode, email, userEmail, messages: preloadedMessages, replyToIndex, replyAll = false, inline, onClose, onSent }: ComposePaneProps) {
   const [key] = useState(() => draftKey(userEmail, mode, email?.threadId, replyAll));
   const [draft] = useState(() => getDraft(key));
   const [toRecipients, setToRecipients] = useState<Recipient[]>(draft?.to ?? []);
@@ -400,6 +413,8 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
   /** Files from the original message; downloaded when sending. */
   const [forwardedAttachments, setForwardedAttachments] = useState<Attachment[]>(draft?.forwardedAttachments ?? []);
   const [isDragging, setIsDragging] = useState(false);
+  const paneRef = useRef<HTMLDivElement>(null);
+  const toInputRef = useRef<HTMLInputElement>(null);
   const editableRef = useRef<HTMLDivElement>(null);
   const replyTargetRef = useRef<ThreadMessage | null>(draft?.replyTarget ?? null);
   const gmailDraftRef = useRef<GmailDraft | null>(draft?.gmailDraft ?? null);
@@ -412,8 +427,11 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
   // Keep the draft current while the user works, so closing the pane in any way
   // (Esc, opening another email, switching section) never loses it.
   function persistDraft() {
-    if (!dirtyRef.current) return;
-    saveDraft(key, {
+    if (dirtyRef.current) saveDraft(key, currentDraft());
+  }
+
+  function currentDraft(): ComposeDraft {
+    return {
       to: toRecipients,
       cc: ccRecipients,
       bcc: bccRecipients,
@@ -426,12 +444,29 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
       replyTarget: replyTargetRef.current,
       gmailDraft: gmailDraftRef.current,
       initialized,
-    });
+    };
   }
 
   function dropDraft() {
     dirtyRef.current = false;
     deleteDraft(key);
+  }
+
+  function discard() {
+    const discarded = dirtyRef.current ? currentDraft() : null;
+    dropDraft();
+    onClose();
+    if (!discarded) return;
+    const restore = async () => {
+      if (getDraft(key)) {
+        offerUndo('finish or discard the newer message first', restore);
+        return;
+      }
+      saveDraft(key, discarded);
+      const state: ComposeState = { mode, email, replyAll, restoreId: Date.now() };
+      window.dispatchEvent(new CustomEvent('cleave:compose', { detail: state }));
+    };
+    offerUndo('message discarded', restore);
   }
 
   /** Wraps a setter used for user edits, so the pane counts as a draft from then on. */
@@ -446,7 +481,13 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
     if (draft) {
       toast.dismiss('draft-kept');
       setEditorHtml(draft.html);
+    } else if (mode === 'new') {
+      toInputRef.current?.focus();
+    } else {
+      // Hold the focus until the original has loaded, so early typing isn't taken as shortcuts
+      paneRef.current?.focus({ preventScroll: true });
     }
+    if (inline) paneRef.current?.scrollIntoView({ block: 'nearest' });
     return () => {
       mountedRef.current = false;
       if (dirtyRef.current) toast('draft kept, open it again to continue', { id: 'draft-kept' });
@@ -491,7 +532,8 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
         sel.removeAllRanges();
         sel.addRange(range);
       }
-      editableRef.current.focus();
+      editableRef.current.focus({ preventScroll: inline });
+      if (inline) paneRef.current?.scrollIntoView({ block: 'nearest' });
     });
   }
 
@@ -683,8 +725,10 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
   }
 
   function onKeyDown(e: React.KeyboardEvent) {
+    // Keys pressed in the pane must never reach the inbox shortcuts
+    e.stopPropagation();
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); handleSend(); }
-    if (e.key === 'Escape') { e.stopPropagation(); onClose(); }
+    if (e.key === 'Escape') onClose();
   }
 
   const title = { new: 'new message', reply: 'reply', forward: 'forward', draft: 'edit draft' }[mode];
@@ -758,7 +802,11 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
 
   return (
     <div
-      className={containerClass}
+      ref={paneRef}
+      tabIndex={-1}
+      role={inline ? 'group' : 'dialog'}
+      aria-label={title}
+      className={`${containerClass} outline-none`}
       style={containerStyle}
       onKeyDown={onKeyDown}
       onDragEnter={onDragEnter}
@@ -807,13 +855,13 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
         <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)', letterSpacing: '0.06em' }}>
           {title}
         </span>
-        <div className="flex items-center gap-3" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center md:gap-3" onClick={(e) => e.stopPropagation()}>
           {!inline && (
-            <button onClick={() => setMinimized((v) => !v)} style={{ color: 'var(--text-muted)' }} title="minimise">
+            <button onClick={() => setMinimized((v) => !v)} className="icon-btn" style={{ color: 'var(--text-muted)' }} title="minimise" aria-label="Minimise">
               <Minimize2 size={11} />
             </button>
           )}
-          <button onClick={() => { dropDraft(); onClose(); }} style={{ color: 'var(--text-muted)' }} title={mode === 'draft' ? 'close without saving' : 'discard'}>
+          <button onClick={discard} className="icon-btn" style={{ color: 'var(--text-muted)' }} title={mode === 'draft' ? 'close without saving' : 'discard'} aria-label={mode === 'draft' ? 'Close without saving' : 'Discard'}>
             <X size={12} />
           </button>
         </div>
@@ -824,6 +872,7 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
           {/* To */}
           <RecipientInput
             label="To"
+            inputRef={toInputRef}
             recipients={toRecipients}
             onChange={edit(setToRecipients)}
             userEmail={userEmail}
@@ -853,7 +902,7 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
           <RecipientInput label="Bcc" recipients={bccRecipients} onChange={edit(setBccRecipients)} userEmail={userEmail} />
 
           {/* Subject */}
-          <div className="flex items-center gap-2 px-4 py-2" style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+          <div className="field-row flex items-center gap-2 px-4 py-2" style={{ borderBottom: '1px solid var(--border-subtle)' }}>
             <span style={{
               fontFamily: 'var(--font-mono)',
               fontSize: '11px',
@@ -861,20 +910,23 @@ export function ComposePane({ mode, email, userEmail, messages: preloadedMessage
               width: '52px',
               flexShrink: 0,
             }}>subject</span>
-            <input type="text" value={subject} onChange={(e) => edit(setSubject)(e.target.value)} placeholder="(no subject)" style={fieldStyle} />
+            <input type="text" aria-label="Subject" value={subject} onChange={(e) => edit(setSubject)(e.target.value)} placeholder="(no subject)" style={fieldStyle} />
           </div>
 
           {/* Body — always contentEditable */}
           <div
             ref={editableRef}
             contentEditable
+            role="textbox"
+            aria-multiline="true"
+            aria-label="Message"
             suppressContentEditableWarning
             onInput={(e) => {
               editorHtmlRef.current = e.currentTarget.innerHTML;
               dirtyRef.current = true;
               persistDraft();
             }}
-            className="px-4 py-3 overflow-y-auto"
+            className="field-row px-4 py-3 overflow-y-auto"
             onPaste={(e) => {
               const pastedFiles = e.clipboardData?.files
                 ? Array.from(e.clipboardData.files)

@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Section } from '@/types/preferences';
 import { GmailApiError, ParsedEmail } from '@/types/gmail';
-import { fetchSectionEmails, getSnoozeLabelId, getThread, listFilters, modifyMessage, modifyThread, snoozeThread, unsnoozeThread } from '@/lib/gmail';
+import { fetchSectionEmails, getSnoozeLabelId, getThread, listFilters, modifyMessage, modifyThread, snoozeThread, trashThread, unsnoozeThread, untrashThread } from '@/lib/gmail';
 import { ComposeState } from './compose-pane';
 import { getAccessToken, getActiveEmail } from '@/lib/gmail-token';
 import { offerUndo } from '@/lib/undo';
@@ -17,6 +17,40 @@ const PAGE_SIZE = 100;
 
 /** `email` is set when an email is open; otherwise the action applies to the selected row. */
 type TargetDetail = { sectionId: string; email?: ParsedEmail };
+
+/** Height of the sticky day heading, so a selected row never scrolls in behind it. */
+const DAY_HEADING_PX = 48;
+
+function readCachedEmails(key: string): ParsedEmail[] {
+  try {
+    const cached = JSON.parse(localStorage.getItem(key) ?? '[]');
+    return Array.isArray(cached) ? cached : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Ways to take a thread out of the list for good. */
+const REMOVALS = {
+  trash: {
+    done: 'moved to trash',
+    failed: 'could not move to trash',
+    apply: trashThread,
+    revert: untrashThread,
+  },
+  spam: {
+    done: 'reported as spam',
+    failed: 'could not report spam',
+    apply: (token: string, id: string) => modifyThread(token, id, { addLabelIds: ['SPAM'], removeLabelIds: ['INBOX'] }),
+    revert: (token: string, id: string) => modifyThread(token, id, { removeLabelIds: ['SPAM'] }),
+  },
+  mute: {
+    done: 'thread muted',
+    failed: 'mute failed',
+    apply: (token: string, id: string, labels: string[]) => modifyThread(token, id, { addLabelIds: ['MUTED'], removeLabelIds: labels }),
+    revert: (token: string, id: string) => modifyThread(token, id, { removeLabelIds: ['MUTED'] }),
+  },
+};
 
 interface InboxSectionProps {
   section: Section;
@@ -61,8 +95,14 @@ export function InboxSection({
     () => allSections.map((s) => s.gmailLabel).filter((id): id is string => id !== null),
     [allSections]
   );
-  const [emails, setEmails] = useState<ParsedEmail[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Scope the cache by active account so swapping accounts doesn't show
+  // the previous account's threads. The component is also remounted on
+  // account change (key includes activeEmail in split-inbox) so this is
+  // computed fresh per instance.
+  const [account] = useState(() => getActiveEmail());
+  const cacheKey = `cleave:emails:${account ?? 'legacy'}:${section.gmailLabel ?? 'primary'}`;
+  const [emails, setEmails] = useState<ParsedEmail[]>(() => readCachedEmails(cacheKey));
+  const [loading, setLoading] = useState(emails.length === 0);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [collapsed, setCollapsed] = useState(false);
@@ -100,6 +140,14 @@ export function InboxSection({
     keepSelection(next);
     emailsRef.current = next;
     setEmails(next);
+    saveCache(next);
+  }
+
+  // Saved on every change, so the next launch doesn't show mail that was just archived
+  function saveCache(list: ParsedEmail[]) {
+    // Not after signing out or switching account while something was in flight
+    if (!getAccessToken() || getActiveEmail() !== account) return;
+    try { localStorage.setItem(cacheKey, JSON.stringify(list.slice(0, PAGE_SIZE))); } catch { /* storage full */ }
   }
 
   function insertInList(email: ParsedEmail, index: number) {
@@ -117,13 +165,6 @@ export function InboxSection({
     updateList((prev) => prev.filter((e) => e.threadId !== email.threadId));
   }
 
-  // Scope the cache by active account so swapping accounts doesn't show
-  // the previous account's threads. The component is also remounted on
-  // account change (key includes activeEmail in split-inbox) so this is
-  // computed fresh per instance.
-  const [account] = useState(() => getActiveEmail());
-  const cacheKey = `cleave:emails:${account ?? 'legacy'}:${section.gmailLabel ?? 'primary'}`;
-
   /** Returns false if loading failed. */
   async function loadEmails(silent = false): Promise<boolean> {
     // If loads overlap, only the newest one may update the list
@@ -135,15 +176,8 @@ export function InboxSection({
     try {
       const token = getAccessToken();
       if (!token) { setError('not authenticated'); return false; }
-      // Pass existing emails (from memory or localStorage cache) so fetchSectionEmails
-      // can skip re-fetching threads that are already known
-      let existing = emailsRef.current.length > 0 ? emailsRef.current : undefined;
-      if (!existing) {
-        try {
-          const cached = localStorage.getItem(cacheKey);
-          if (cached) existing = JSON.parse(cached) as ParsedEmail[];
-        } catch { /* ignore corrupt cache */ }
-      }
+      // Pass the known emails so fetchSectionEmails can skip re-fetching unchanged threads
+      const existing = emailsRef.current.length > 0 ? emailsRef.current : undefined;
       // For Done view, exclude emails that still have any Cleave label (section labels + snooze)
       const isDone = section.gmailLabel === 'done';
       const excludeIds = isDone
@@ -155,11 +189,6 @@ export function InboxSection({
       setHasMore(more);
       onHasMoreChange?.(more);
       setLastUpdated(new Date());
-      // Persist to localStorage for next page load
-      // (but not after signing out or switching account while this was loading)
-      if (getAccessToken() && getActiveEmail() === account) {
-        try { localStorage.setItem(cacheKey, JSON.stringify(results.slice(0, PAGE_SIZE))); } catch { /* storage full */ }
-      }
       return true;
     } catch (err) {
       if (isStale()) return false;
@@ -195,7 +224,11 @@ export function InboxSection({
   useEffect(() => {
     // Stagger initial fetches to avoid Gmail rate limits when all sections mount at once
     const delay = sectionIndex * 300;
-    const t = setTimeout(() => loadEmails(), delay);
+    const t = setTimeout(async () => {
+      const showingCache = emailsRef.current.length > 0;
+      const ok = await loadEmails(showingCache);
+      if (!ok && showingCache) toast.error('could not refresh, showing saved emails', { id: 'refresh-failed' });
+    }, delay);
     return () => clearTimeout(t);
   }, [section.gmailLabel, section.id]); // eslint-disable-line
   useEffect(() => {
@@ -386,17 +419,44 @@ export function InboxSection({
     }
   }
 
-  async function muteEmail(email: ParsedEmail) {
+  /** The inbox and section labels a thread has, so undo can put it back where it was. */
+  async function homeLabels(token: string, email: ParsedEmail, inList: boolean): Promise<string[]> {
+    if (inList && !isSpecialView) return [section.gmailLabel ?? 'INBOX'];
+    const thread = await getThread(token, email.threadId);
+    const current = new Set((thread.messages ?? []).flatMap((m) => m.labelIds ?? []));
+    return ['INBOX', ...sectionLabelIds].filter((id) => current.has(id));
+  }
+
+  /** Trash, report as spam or mute a thread (with undo toast). */
+  async function removeThread(email: ParsedEmail, kind: keyof typeof REMOVALS) {
     const token = getAccessToken();
-    if (!token) return;
+    if (!token || archivingRef.current.has(email.threadId)) return;
+    const { done, failed, apply, revert } = REMOVALS[kind];
     const index = emailsRef.current.findIndex((e) => e.threadId === email.threadId);
+    const restore = () => { if (index !== -1) insertInList(email, index); };
+
+    archivingRef.current.add(email.threadId);
     removeFromList(email);
     try {
-      await modifyThread(token, email.threadId, { addLabelIds: ['MUTED'], removeLabelIds: ['INBOX'] });
-      toast.success('thread muted');
+      const labels = await homeLabels(token, email, index !== -1);
+      await apply(token, email.threadId, labels);
+      const others = allSections.filter((s) => s.id !== section.id && labels.includes(s.gmailLabel ?? 'INBOX'));
+      for (const s of others) {
+        window.dispatchEvent(new CustomEvent('cleave:remove-threads', { detail: { threadIds: [email.threadId], sectionId: s.id } }));
+      }
+      offerUndo(done, async (t) => {
+        await revert(t, email.threadId);
+        if (labels.length > 0) await modifyThread(t, email.threadId, { addLabelIds: labels });
+        restore();
+        for (const s of others) {
+          window.dispatchEvent(new CustomEvent('cleave:refresh', { detail: { sectionId: s.id } }));
+        }
+      });
     } catch {
-      if (index !== -1) insertInList(email, index);
-      toast.error('mute failed');
+      restore();
+      toast.error(failed);
+    } finally {
+      archivingRef.current.delete(email.threadId);
     }
   }
 
@@ -420,10 +480,10 @@ export function InboxSection({
       if (!email) return;
       openEmail(email);
     };
-    const replyHandler = (e: CustomEvent<TargetDetail>) => {
+    const replyHandler = (e: CustomEvent<TargetDetail & { replyAll?: boolean }>) => {
       if (e.detail.sectionId !== section.id) return;
       const email = targetEmail(e.detail);
-      if (email) onCompose?.({ mode: 'reply', email });
+      if (email) onCompose?.({ mode: 'reply', email, replyAll: e.detail.replyAll });
     };
     const forwardHandler = (e: CustomEvent<TargetDetail>) => {
       if (e.detail.sectionId !== section.id) return;
@@ -445,10 +505,10 @@ export function InboxSection({
       const email = targetEmail(e.detail);
       if (email) toggleImportant(email);
     };
-    const muteHandler = (e: CustomEvent<TargetDetail>) => {
+    const removeHandler = (e: CustomEvent<TargetDetail & { kind: keyof typeof REMOVALS }>) => {
       if (e.detail.sectionId !== section.id) return;
       const email = targetEmail(e.detail);
-      if (email) muteEmail(email);
+      if (email) removeThread(email, e.detail.kind);
     };
     const snoozeHandler = (e: CustomEvent<TargetDetail & { label: string; until: string }>) => {
       if (e.detail.sectionId !== section.id) return;
@@ -507,7 +567,7 @@ export function InboxSection({
     on('cleave:mark-unread', markUnreadHandler as EventListener);
     on('cleave:star', starHandler as EventListener);
     on('cleave:important', importantHandler as EventListener);
-    on('cleave:mute', muteHandler as EventListener);
+    on('cleave:remove', removeHandler as EventListener);
     on('cleave:snooze', snoozeHandler as EventListener);
 
     return () => {
@@ -523,7 +583,7 @@ export function InboxSection({
       off('cleave:mark-unread', markUnreadHandler as EventListener);
       off('cleave:star', starHandler as EventListener);
       off('cleave:important', importantHandler as EventListener);
-      off('cleave:mute', muteHandler as EventListener);
+      off('cleave:remove', removeHandler as EventListener);
       off('cleave:snooze', snoozeHandler as EventListener);
     };
   }, [section.id, sectionIndex, emails, activeEmailIndex, hasMore, loadingMore, loading]); // eslint-disable-line
@@ -598,7 +658,7 @@ export function InboxSection({
             <SectionSkeleton />
           ) : error ? (
             <div className="px-4 py-8 text-center">
-              <p style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-muted)' }}>{error}</p>
+              <p style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-error)' }}>{error}</p>
               <button onClick={() => loadEmails()} className="mt-2 underline" style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)' }}>
                 retry
               </button>
@@ -669,7 +729,11 @@ export function InboxSection({
                           </span>
                         </div>
                         {items.map(({ email, index }) => (
-                          <div key={email.id} ref={isActive && index === activeEmailIndex ? selectedRef : null}>
+                          <div
+                            key={email.id}
+                            ref={isActive && index === activeEmailIndex ? selectedRef : null}
+                            style={{ scrollMarginTop: DAY_HEADING_PX }}
+                          >
                             <EmailRow
                               email={email}
                               isSelected={isActive && index === activeEmailIndex}

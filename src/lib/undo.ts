@@ -35,7 +35,7 @@ export function offerUndo(message: string, run: UndoEntry['run']) {
   stack.push(entry);
   entry.toastId = toast(message, {
     action: { label: 'undo (Z)', onClick: () => { void runUndo(entry); } },
-    duration: 3000,
+    duration: 8000,
     onDismiss: () => forget(entry),
     onAutoClose: () => forget(entry),
   });

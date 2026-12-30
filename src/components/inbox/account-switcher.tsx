@@ -83,7 +83,11 @@ export function AccountSwitcher({ onSignOut }: AccountSwitcherProps) {
     <div ref={ref} style={{ position: 'relative' }}>
       <button
         onClick={() => setOpen((o) => !o)}
-        style={{
+        className="icon-btn"
+        title={`${active.email} — switch account`}
+        aria-label={`Switch Gmail account (${active.email})`}
+      >
+        <span style={{
           fontFamily: 'var(--font-mono)',
           fontSize: '11px',
           fontWeight: 500,
@@ -97,12 +101,9 @@ export function AccountSwitcher({ onSignOut }: AccountSwitcherProps) {
           alignItems: 'center',
           justifyContent: 'center',
           flexShrink: 0,
-          cursor: 'pointer',
-        }}
-        title={`${active.email} — switch account`}
-        aria-label={`Switch Gmail account (${active.email})`}
-      >
-        {initial}
+        }}>
+          {initial}
+        </span>
       </button>
 
       {open && (
@@ -164,7 +165,6 @@ export function AccountSwitcher({ onSignOut }: AccountSwitcherProps) {
                     style={{
                       fontSize: '11px',
                       color: 'var(--text-muted)',
-                      opacity: 0.6,
                       flexShrink: 0,
                     }}
                   >
@@ -176,6 +176,7 @@ export function AccountSwitcher({ onSignOut }: AccountSwitcherProps) {
                 <button
                   onClick={() => handleRemove(acc)}
                   title={`Remove ${acc.email}`}
+                  aria-label={`Remove ${acc.email}`}
                   style={{
                     padding: '0 10px',
                     color: 'var(--text-muted)',

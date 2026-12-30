@@ -53,7 +53,10 @@ export function PickerModal({ title, options, onSelect, onClose }: PickerModalPr
     >
       <div
         ref={containerRef}
-        tabIndex={0}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
         className="w-72 outline-none flex flex-col"
         style={{
           maxHeight: '80vh',

@@ -224,6 +224,14 @@ export async function modifyThread(
   });
 }
 
+export async function trashThread(token: string, threadId: string): Promise<void> {
+  await gmailFetch(token, `/threads/${threadId}/trash`, { method: 'POST' });
+}
+
+export async function untrashThread(token: string, threadId: string): Promise<void> {
+  await gmailFetch(token, `/threads/${threadId}/untrash`, { method: 'POST' });
+}
+
 // Fetch thread with metadata + parts structure (no body data) for attachment detection
 export async function getThread(token: string, threadId: string): Promise<GmailThread> {
   // format=full with fields limits response to structure only — no body content

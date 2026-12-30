@@ -46,6 +46,8 @@ export function SearchOverlay({ onClose, onPreview }: SearchOverlayProps) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<ParsedEmail[]>([]);
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -59,6 +61,7 @@ export function SearchOverlay({ onClose, onPreview }: SearchOverlayProps) {
 
   useEffect(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
+    setFailed(false);
 
     if (!query.trim()) {
       setResults([]);
@@ -66,16 +69,18 @@ export function SearchOverlay({ onClose, onPreview }: SearchOverlayProps) {
       return;
     }
 
+    let stale = false;
     setLoading(true);
     debounceRef.current = setTimeout(async () => {
       const token = getAccessToken();
-      if (!token) { setLoading(false); return; }
+      if (!token) { setLoading(false); setFailed(true); return; }
       try {
         // Append wildcard for prefix matching unless the query contains operators
         const raw = query.trim();
         const hasOperator = /[:\s"]/.test(raw);
         const q = hasOperator ? raw : `${raw}*`;
         const found = await searchThreads(token, q, 10);
+        if (stale) return;
         setResults(found);
         setSelectedIndex(0);
       } catch (err) {
@@ -86,20 +91,26 @@ export function SearchOverlay({ onClose, onPreview }: SearchOverlayProps) {
             const retryToken = getAccessToken();
             if (retryToken) {
               const found = await searchThreads(retryToken, query.trim(), 10);
+              if (stale) return;
               setResults(found);
               setSelectedIndex(0);
               return;
             }
           } catch { /* fall through */ }
         }
+        if (stale) return;
         setResults([]);
+        setFailed(true);
       } finally {
-        setLoading(false);
+        if (!stale) setLoading(false);
       }
     }, 600);
 
-    return () => { if (debounceRef.current) clearTimeout(debounceRef.current); };
-  }, [query]);
+    return () => {
+      stale = true;
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+  }, [query, attempt]);
 
   // Scroll selected result into view
   useEffect(() => {
@@ -152,7 +163,7 @@ export function SearchOverlay({ onClose, onPreview }: SearchOverlayProps) {
       e.preventDefault();
       if (!query.trim() && recentSearches[selectedIndex]) {
         applyRecentSearch(recentSearches[selectedIndex]);
-      } else if (results[selectedIndex]) {
+      } else if (!loading && results[selectedIndex]) {
         openResult(results[selectedIndex]);
       }
     }
@@ -160,7 +171,7 @@ export function SearchOverlay({ onClose, onPreview }: SearchOverlayProps) {
 
   const showEmpty = !query.trim();
   const showResults = !showEmpty && results.length > 0;
-  const showNoResults = !showEmpty && !loading && query.trim() && results.length === 0;
+  const showNoResults = !showEmpty && !loading && !failed && query.trim() && results.length === 0;
 
   return (
     <div
@@ -169,6 +180,9 @@ export function SearchOverlay({ onClose, onPreview }: SearchOverlayProps) {
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Search mail"
         className="w-full max-w-2xl flex flex-col"
         style={{
           background: 'var(--bg-surface)',
@@ -180,7 +194,7 @@ export function SearchOverlay({ onClose, onPreview }: SearchOverlayProps) {
       >
         {/* Input row */}
         <div
-          className="flex items-center gap-3 px-4"
+          className="field-row flex items-center gap-3 px-4"
           style={{ borderBottom: '1px solid var(--border-subtle)' }}
         >
           <Search size={14} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
@@ -190,6 +204,7 @@ export function SearchOverlay({ onClose, onPreview }: SearchOverlayProps) {
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder="Search mail..."
+            aria-label="Search mail"
             className="flex-1 py-3 outline-none bg-transparent"
             style={{
               fontFamily: 'var(--font-mono)',
@@ -214,7 +229,7 @@ export function SearchOverlay({ onClose, onPreview }: SearchOverlayProps) {
           }}>
             /
           </kbd>
-          <button onClick={onClose} style={{ color: 'var(--text-muted)' }}>
+          <button onClick={onClose} className="icon-btn" style={{ color: 'var(--text-muted)' }} aria-label="Close search">
             <X size={13} />
           </button>
         </div>
@@ -270,7 +285,7 @@ export function SearchOverlay({ onClose, onPreview }: SearchOverlayProps) {
                   borderLeft: i === selectedIndex ? '2px solid var(--text-accent)' : '2px solid transparent',
                 }}
                 onClick={() => applyRecentSearch(q)}
-                onMouseEnter={() => setSelectedIndex(i)}
+                onMouseMove={() => setSelectedIndex(i)}
               >
                 <Clock size={11} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
                 <span style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--text-secondary)' }}>
@@ -294,7 +309,7 @@ export function SearchOverlay({ onClose, onPreview }: SearchOverlayProps) {
                   borderLeft: i === selectedIndex ? '2px solid var(--text-accent)' : '2px solid transparent',
                 }}
                 onClick={() => openResult(email)}
-                onMouseEnter={() => setSelectedIndex(i)}
+                onMouseMove={() => setSelectedIndex(i)}
               >
                 <div className="flex items-start gap-3 min-w-0">
                   {/* Unread dot */}
@@ -366,6 +381,17 @@ export function SearchOverlay({ onClose, onPreview }: SearchOverlayProps) {
                 </div>
               </button>
             ))}
+          </div>
+        )}
+
+        {failed && !loading && (
+          <div className="px-4 py-4 flex items-baseline gap-3">
+            <p style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-error)' }}>
+              search failed
+            </p>
+            <button onClick={() => setAttempt((n) => n + 1)} className="underline" style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-secondary)' }}>
+              retry
+            </button>
           </div>
         )}
 

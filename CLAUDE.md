@@ -34,7 +34,7 @@ The app is almost entirely client-side. There are only two server-side routes:
 Sections are derived from Gmail labels prefixed with `Cleave/`. The first section is always "Inbox" (primary, no label filter). The `useSections` hook (`src/hooks/use-sections.ts`) fetches labels and builds the section list. Creating a section creates a Gmail label + filter, then bulk-moves matching threads.
 
 ### Inter-component communication
-The `SplitInbox` component uses `window.dispatchEvent(new CustomEvent('cleave:*'))` to communicate actions (archive, star, reply, etc.) to child `InboxSection` components. Events include `cleave:archive`, `cleave:star`, `cleave:reply`, `cleave:forward`, `cleave:mark-unread`, `cleave:important`, `cleave:mute`, `cleave:snooze`, `cleave:archive-all`, `cleave:refresh`, `cleave:load-more`, `cleave:open`.
+The `SplitInbox` component uses `window.dispatchEvent(new CustomEvent('cleave:*'))` to communicate actions (archive, star, reply, etc.) to child `InboxSection` components. Events include `cleave:archive`, `cleave:star`, `cleave:reply`, `cleave:forward`, `cleave:mark-unread`, `cleave:important`, `cleave:remove` (trash, spam, mute), `cleave:compose`, `cleave:snooze`, `cleave:archive-all`, `cleave:refresh`, `cleave:load-more`, `cleave:open`.
 
 ### Key conventions
 - `@/*` path alias maps to `./src/*`

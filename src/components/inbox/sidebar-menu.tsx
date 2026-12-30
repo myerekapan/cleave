@@ -1,10 +1,12 @@
 'use client';
 
 import { Section } from '@/types/preferences';
-import { X } from 'lucide-react';
+import { Bug, Settings, X } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 
-interface SidebarFolder {
+export const FEEDBACK_URL = 'https://github.com/myerekapan/cleave/issues/new';
+
+export interface SidebarFolder {
   id: string;
   name: string;
   gmailLabel: string | null;
@@ -32,6 +34,7 @@ interface SidebarMenuProps {
   specialViewId: string | null;
   onNavigateFolder: (folder: SidebarFolder) => void;
   onNavigateSection: (sectionId: string) => void;
+  onOpenSettings: () => void;
   onClose: () => void;
 }
 
@@ -42,9 +45,12 @@ export function SidebarMenu({
   specialViewId,
   onNavigateFolder,
   onNavigateSection,
+  onOpenSettings,
   onClose,
 }: SidebarMenuProps) {
   const panelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => { panelRef.current?.focus(); }, []);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -76,7 +82,11 @@ export function SidebarMenu({
       {/* Sidebar panel */}
       <div
         ref={panelRef}
-        className="relative flex flex-col h-full overflow-y-auto"
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Menu"
+        className="outline-none relative flex flex-col h-full overflow-y-auto"
         style={{
           width: '280px',
           background: 'var(--bg-surface)',
@@ -118,7 +128,9 @@ export function SidebarMenu({
           </span>
           <button
             onClick={onClose}
+            className="icon-btn"
             style={{ color: 'var(--text-muted)', flexShrink: 0 }}
+            aria-label="Close menu"
           >
             <X size={14} />
           </button>
@@ -212,6 +224,18 @@ export function SidebarMenu({
             </div>
           </>
         )}
+
+        {/* On wide screens these are in the top bar */}
+        <div className="md:hidden mt-auto py-2" style={{ borderTop: '1px solid var(--border-default)', fontSize: '13px' }}>
+          <button onClick={onOpenSettings} className="w-full flex items-center gap-3 px-5 py-2.5">
+            <Settings size={14} style={{ color: 'var(--text-muted)' }} />
+            Settings
+          </button>
+          <a href={FEEDBACK_URL} target="_blank" rel="noopener noreferrer" className="w-full flex items-center gap-3 px-5 py-2.5">
+            <Bug size={14} style={{ color: 'var(--text-muted)' }} />
+            Report a bug
+          </a>
+        </div>
       </div>
 
       <style>{`
